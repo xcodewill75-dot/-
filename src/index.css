@@ -1,0 +1,148 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Cormorant Garamond", Georgia, serif;
+  --font-sans: "Manrope", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    min-height: 100%;
+    font-family: var(--font-sans);
+    background-color: #121316;
+    color: #f2efe9;
+  }
+}
+
+/* Custom scrollbar for chat and move list */
+.lounge-scroll::-webkit-scrollbar {
+  width: 6px;
+}
+.lounge-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.lounge-scroll::-webkit-scrollbar-thumb {
+  background: rgba(242, 239, 233, 0.14);
+  border-radius: 3px;
+}
+.lounge-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(242, 239, 233, 0.28);
+}
+
+/* Screen shake animations */
+@keyframes hoardShake {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  10% { transform: translate3d(-4px, 3px, 0) rotate(-0.3deg); }
+  20% { transform: translate3d(5px, -3px, 0) rotate(0.3deg); }
+  30% { transform: translate3d(-5px, -2px, 0) rotate(-0.2deg); }
+  40% { transform: translate3d(4px, 4px, 0) rotate(0.25deg); }
+  50% { transform: translate3d(-3px, 2px, 0) rotate(-0.15deg); }
+  60% { transform: translate3d(4px, -3px, 0) rotate(0.2deg); }
+  70% { transform: translate3d(-4px, 3px, 0) rotate(-0.2deg); }
+  80% { transform: translate3d(3px, -2px, 0) rotate(0.1deg); }
+  90% { transform: translate3d(-2px, 1px, 0); }
+}
+
+@keyframes godShake {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  12% { transform: translate3d(-8px, 6px, 0) rotate(-0.7deg); }
+  25% { transform: translate3d(9px, -7px, 0) rotate(0.6deg); }
+  37% { transform: translate3d(-7px, -5px, 0) rotate(-0.5deg); }
+  50% { transform: translate3d(8px, 6px, 0) rotate(0.7deg); }
+  62% { transform: translate3d(-9px, 3px, 0) rotate(-0.6deg); }
+  75% { transform: translate3d(6px, -8px, 0) rotate(0.5deg); }
+  87% { transform: translate3d(-5px, 4px, 0) rotate(-0.3deg); }
+}
+
+.animate-hoard-shake {
+  animation: hoardShake 0.45s linear infinite;
+}
+
+.animate-god-shake {
+  animation: godShake 0.22s linear infinite;
+}
+
+/* Genghis Khan: banner slam */
+@keyframes bannerSlam {
+  0% { opacity: 0; transform: translate(-50%, -50%) scale(1.65); }
+  18% { opacity: 1; transform: translate(-50%, -50%) scale(0.96); }
+  30% { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+  82% { opacity: 1; transform: translate(-50%, -50%) scale(1.02); }
+  100% { opacity: 0; transform: translate(-50%, -50%) scale(0.92); }
+}
+
+.animate-banner-slam {
+  animation: bannerSlam 2.4s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* Old God: portrait entrance */
+@keyframes godAscend {
+  0% { opacity: 0; transform: translate(-50%, 35px) scale(0.45) rotate(-4deg); filter: brightness(0.4) contrast(1.4); }
+  30% { opacity: 1; transform: translate(-50%, 0) scale(1.06) rotate(0deg); filter: brightness(1.15) contrast(1.15); }
+  45% { opacity: 1; transform: translate(-50%, 0) scale(1) rotate(0deg); filter: brightness(1.05) contrast(1.2); }
+  100% { opacity: 1; transform: translate(-50%, 0) scale(1.03) rotate(0deg); filter: brightness(1.08) contrast(1.28); }
+}
+
+.animate-god-ascend {
+  animation: godAscend 1.1s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* Explosion shockwave ring */
+@keyframes shockRing {
+  0% { opacity: 1; transform: translate(-50%, -50%) scale(0.2); }
+  100% { opacity: 0; transform: translate(-50%, -50%) scale(2.8); }
+}
+
+.animate-shock-ring {
+  animation: shockRing 0.55s ease-out forwards;
+}
+
+/* Dust drift for steppe cavalry */
+@keyframes dustPuff {
+  0% { opacity: 0; transform: translate3d(0, 0, 0) scale(0.4); }
+  30% { opacity: 0.55; }
+  100% { opacity: 0; transform: translate3d(var(--dx, 40px), var(--dy, -15px), 0) scale(2.1); }
+}
+
+.animate-dust-puff {
+  animation: dustPuff 0.75s ease-out forwards;
+}
+
+/* Laser eye charge pulse */
+@keyframes eyeCharge {
+  0% { opacity: 0; transform: translate(-50%, -50%) scale(0.2); }
+  50% { opacity: 1; transform: translate(-50%, -50%) scale(1.35); }
+  100% { opacity: 0.95; transform: translate(-50%, -50%) scale(1.1); }
+}
+
+.animate-eye-charge {
+  animation: eyeCharge 0.45s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes modalFadeIn {
+  from { opacity: 0; transform: translateY(10px) scale(0.97); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.animate-modal-in {
+  animation: modalFadeIn 0.25s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes flashOut {
+  0% { opacity: 0.85; }
+  100% { opacity: 0; }
+}
+
+.animate-flash-out {
+  animation: flashOut 0.42s ease-out forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-hoard-shake,
+  .animate-god-shake {
+    animation: none;
+  }
+}

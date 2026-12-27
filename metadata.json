@@ -1,0 +1,6 @@
+{
+  "name": "Ладья — Онлайн-шахматы",
+  "description": "Онлайн-шахматы с друзьями, живым чатом и секретными дебютами создателя комнаты.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

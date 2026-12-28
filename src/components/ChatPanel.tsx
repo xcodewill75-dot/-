@@ -57,22 +57,38 @@ export function ChatPanel({ messages, onSend }: ChatPanelProps) {
           }
 
           const isWhite = msg.senderColor === 'w';
+          const isBot = Boolean(msg.isBot);
           return (
             <div key={msg.id} className="space-y-0.5">
-              <div className="flex items-baseline gap-2">
-                <span
-                  className="inline-block h-2 w-2 rounded-sm border border-white/20"
-                  style={{ backgroundColor: isWhite ? '#F2EFE9' : '#23252B' }}
-                  aria-hidden="true"
-                />
-                <span className="text-xs font-semibold text-[#E6E0D6]">
+              <div className="flex items-center gap-2">
+                {isBot ? (
+                  <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-white p-0.5">
+                    <img
+                      src="/assets/aistudio/IMG_2006_a8d0b45c.png"
+                      alt="ChatGPT"
+                      referrerPolicy="no-referrer"
+                      className="h-full w-full object-contain"
+                    />
+                  </span>
+                ) : (
+                  <span
+                    className="inline-block h-2 w-2 rounded-sm border border-white/20"
+                    style={{ backgroundColor: isWhite ? '#F2EFE9' : '#23252B' }}
+                    aria-hidden="true"
+                  />
+                )}
+                <span className={`text-xs font-semibold ${isBot ? 'text-emerald-300' : 'text-[#E6E0D6]'}`}>
                   {msg.senderName}
                 </span>
                 <span className="font-mono text-[11px] tabular-nums text-[#6E727C]">
                   {formatTime(msg.timestamp)}
                 </span>
               </div>
-              <p className="break-words pl-4 text-[13.5px] leading-snug text-[#D6D3CE]">
+              <p
+                className={`break-words pl-4 text-[13.5px] leading-snug ${
+                  isBot ? 'font-medium text-red-200' : 'text-[#D6D3CE]'
+                }`}
+              >
                 {msg.text}
               </p>
             </div>

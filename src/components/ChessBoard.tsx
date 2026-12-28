@@ -4,6 +4,7 @@ import {
   isPromotionMove,
 } from '../shared/chessEngine.ts';
 import type {
+  DestroyedSnapshot,
   GameState,
   PieceColor,
   PieceType,
@@ -12,6 +13,7 @@ import type {
 } from '../shared/chessEngine.ts';
 import { ChessPieceIcon } from './ChessPieces.tsx';
 import { GenghisOverlay } from './GenghisOverlay.tsx';
+import { MolluskOverlay } from './MolluskOverlay.tsx';
 
 const FILES = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
 
@@ -27,6 +29,12 @@ interface ChessBoardProps {
     transformed: TransformationSnapshot[];
   } | null;
   onGenghisComplete: () => void;
+  molluskEffect: {
+    eventId: string;
+    destroyed: DestroyedSnapshot[];
+  } | null;
+  onSquareKicked: (key: string) => void;
+  onMolluskComplete: () => void;
   hiddenSquares: Set<string>;
   scorchedSquares: Set<string>;
   isShakingHoard: boolean;
@@ -40,6 +48,9 @@ export function ChessBoard({
   onMove,
   genghisEffect,
   onGenghisComplete,
+  molluskEffect,
+  onSquareKicked,
+  onMolluskComplete,
   hiddenSquares,
   scorchedSquares,
   isShakingHoard,
@@ -80,7 +91,7 @@ export function ChessBoard({
   };
 
   const handleSquareClick = (row: number, col: number) => {
-    if (!canInteract || pendingPromo || genghisEffect) return;
+    if (!canInteract || pendingPromo || genghisEffect || molluskEffect) return;
     const clickedPiece = displayBoard[row][col];
 
     if (selected) {
@@ -106,7 +117,7 @@ export function ChessBoard({
   };
 
   const handleDragStart = (row: number, col: number, e: React.DragEvent) => {
-    if (!canInteract || pendingPromo || genghisEffect) {
+    if (!canInteract || pendingPromo || genghisEffect || molluskEffect) {
       e.preventDefault();
       return;
     }
@@ -270,6 +281,17 @@ export function ChessBoard({
               actorColor={genghisEffect.actorColor}
               orientation={orientation}
               onComplete={onGenghisComplete}
+            />
+          )}
+
+          {/* Mollusk Cat Debut Overlay */}
+          {molluskEffect && (
+            <MolluskOverlay
+              key={molluskEffect.eventId}
+              destroyed={molluskEffect.destroyed}
+              orientation={orientation}
+              onSquareKicked={onSquareKicked}
+              onComplete={onMolluskComplete}
             />
           )}
 

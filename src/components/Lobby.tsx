@@ -6,6 +6,7 @@ interface LobbyProps {
   initialRoomCode: string;
   initialName: string;
   onCreateRoom: (name: string, preferredColor: 'w' | 'b' | 'random') => void;
+  onCreateBotRoom: (name: string, preferredColor: 'w' | 'b' | 'random') => void;
   onJoinRoom: (code: string, name: string) => void;
   error: string | null;
   isConnecting: boolean;
@@ -26,19 +27,22 @@ export function Lobby({
   initialRoomCode,
   initialName,
   onCreateRoom,
+  onCreateBotRoom,
   onJoinRoom,
   error,
   isConnecting,
 }: LobbyProps) {
   const [name, setName] = useState(initialName);
-  const [mode, setMode] = useState<'create' | 'join'>(initialRoomCode ? 'join' : 'create');
+  const [mode, setMode] = useState<'create' | 'join' | 'bot'>(initialRoomCode ? 'join' : 'create');
   const [roomCode, setRoomCode] = useState(initialRoomCode);
   const [preferredColor, setPreferredColor] = useState<'w' | 'b' | 'random'>('w');
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const safeName = name.trim() || (mode === 'create' ? 'Игрок 1' : 'Игрок 2');
-    if (mode === 'create') {
+    const safeName = name.trim() || (mode === 'join' ? 'Игрок 2' : 'Игрок 1');
+    if (mode === 'bot') {
+      onCreateBotRoom(safeName, preferredColor);
+    } else if (mode === 'create') {
       onCreateRoom(safeName, preferredColor);
     } else {
       const cleaned = roomCode.trim().toUpperCase();
@@ -85,30 +89,49 @@ export function Lobby({
 
           <div className="max-w-md rounded-2xl border border-white/10 bg-[#18191D] p-5 shadow-[0_20px_55px_rgba(0,0,0,0.45)]">
             {/* Mode segmented toggle */}
-            <div className="mb-5 grid grid-cols-2 gap-1 rounded-lg bg-[#121316] p-1">
+            <div className="mb-5 grid grid-cols-3 gap-1 rounded-lg bg-[#121316] p-1">
               <button
                 type="button"
                 onClick={() => setMode('create')}
-                className={`flex h-9 items-center justify-center gap-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                className={`flex h-9 items-center justify-center gap-1 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                   mode === 'create'
                     ? 'bg-[#26282E] text-[#F2EFE9]'
                     : 'text-[#8F939D] hover:text-[#D6D3CE]'
                 }`}
               >
                 <Plus className="h-3.5 w-3.5" />
-                Создать комнату
+                Создать
+              </button>
+              <button
+                type="button"
+                onClick={() => setMode('bot')}
+                className={`flex h-9 items-center justify-center gap-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  mode === 'bot'
+                    ? 'bg-[#26282E] text-[#F2EFE9]'
+                    : 'text-[#8F939D] hover:text-[#D6D3CE]'
+                }`}
+              >
+                <span className="flex h-3.5 w-3.5 items-center justify-center rounded-full bg-white p-0.5">
+                  <img
+                    src="/assets/aistudio/IMG_2006_a8d0b45c.png"
+                    alt=""
+                    referrerPolicy="no-referrer"
+                    className="h-full w-full object-contain"
+                  />
+                </span>
+                ChatGPT
               </button>
               <button
                 type="button"
                 onClick={() => setMode('join')}
-                className={`flex h-9 items-center justify-center gap-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                className={`flex h-9 items-center justify-center gap-1 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                   mode === 'join'
                     ? 'bg-[#26282E] text-[#F2EFE9]'
                     : 'text-[#8F939D] hover:text-[#D6D3CE]'
                 }`}
               >
                 <Users className="h-3.5 w-3.5" />
-                Войти по коду
+                По коду
               </button>
             </div>
 
@@ -131,7 +154,7 @@ export function Lobby({
                 />
               </div>
 
-              {mode === 'create' ? (
+              {mode === 'create' || mode === 'bot' ? (
                 <div>
                   <span className="mb-1.5 block text-xs font-medium text-[#A5A097]">
                     Цвет фигур
@@ -196,9 +219,11 @@ export function Lobby({
               >
                 {isConnecting
                   ? 'Подключение...'
-                  : mode === 'create'
-                    ? 'Создать и перейти к доске'
-                    : 'Присоединиться к партии'}
+                  : mode === 'bot'
+                    ? 'Сыграть с ChatGPT'
+                    : mode === 'create'
+                      ? 'Создать и перейти к доске'
+                      : 'Присоединиться к партии'}
                 <ArrowRight className="h-4 w-4" />
               </button>
             </form>

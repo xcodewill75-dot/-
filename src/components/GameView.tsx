@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import {
+  Cat,
   Check,
   Copy,
   Flag,
@@ -15,6 +16,7 @@ import {
   oppositeColor,
 } from '../shared/chessEngine.ts';
 import type {
+  DestroyedSnapshot,
   GameState,
   PieceColor,
   PieceType,
@@ -34,13 +36,19 @@ interface GameViewProps {
   onResign: () => void;
   onRematch: () => void;
   onLeave: () => void;
-  onTriggerSpecial: (effect: 'genghis' | 'old_god') => void;
+  onTriggerSpecial: (effect: 'genghis' | 'old_god' | 'mollusk') => void;
   genghisEffect: {
     eventId: string;
     actorColor: PieceColor;
     transformed: TransformationSnapshot[];
   } | null;
   onGenghisComplete: () => void;
+  molluskEffect: {
+    eventId: string;
+    destroyed: DestroyedSnapshot[];
+  } | null;
+  onSquareKicked: (key: string) => void;
+  onMolluskComplete: () => void;
   hiddenSquares: Set<string>;
   scorchedSquares: Set<string>;
   isShakingHoard: boolean;
@@ -81,6 +89,9 @@ export function GameView({
   onTriggerSpecial,
   genghisEffect,
   onGenghisComplete,
+  molluskEffect,
+  onSquareKicked,
+  onMolluskComplete,
   hiddenSquares,
   scorchedSquares,
   isShakingHoard,
@@ -142,6 +153,12 @@ export function GameView({
     if (game.status === 'old_god_victory') {
       return game.winner === myColor ? 'Победа · Старый бог здесь' : 'Поражение · Старый бог здесь';
     }
+    if (game.status === 'mollusk_victory') {
+      return game.winner === myColor ? 'Победа · Дебют малюска' : 'Поражение · Дебют малюска';
+    }
+    if (game.status === 'chatgpt_laser_victory') {
+      return 'Поражение · ТА ПОШОЛ ТЫ НАХУЙ ПЬЯНЫЙ МАГНУС!';
+    }
     if (game.status === 'checkmate') {
       return game.winner === myColor ? 'Победа · Вы поставили мат' : 'Поражение · Вам поставили мат';
     }
@@ -187,14 +204,16 @@ export function GameView({
               {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
             </button>
 
-            <button
-              type="button"
-              onClick={handleCopyInvite}
-              className="flex h-9 items-center gap-1.5 rounded-lg border border-white/10 bg-[#1B1D22] px-3 text-xs font-medium text-[#E8E2D7] transition-colors hover:border-[#C69B56]/60 hover:text-[#F6E2BA] whitespace-nowrap shrink-0"
-            >
-              {copied ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
-              {copied ? 'Ссылка скопирована' : 'Пригласить друга'}
-            </button>
+            {!room.isBotGame && (
+              <button
+                type="button"
+                onClick={handleCopyInvite}
+                className="flex h-9 items-center gap-1.5 rounded-lg border border-white/10 bg-[#1B1D22] px-3 text-xs font-medium text-[#E8E2D7] transition-colors hover:border-[#C69B56]/60 hover:text-[#F6E2BA] whitespace-nowrap shrink-0"
+              >
+                {copied ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
+                {copied ? 'Ссылка скопирована' : 'Пригласить друга'}
+              </button>
+            )}
 
             <button
               type="button"
@@ -217,14 +236,28 @@ export function GameView({
             {/* Opponent Nameplate */}
             <div className="flex min-h-[40px] items-center justify-between gap-3 rounded-lg bg-[#18191D] px-3.5 py-2">
               <div className="flex min-w-0 items-center gap-2.5">
-                <span
-                  className="inline-block h-3.5 w-3.5 shrink-0 rounded-sm border border-white/25"
-                  style={{ backgroundColor: oppColor === 'w' ? '#FBF7EE' : '#1E2025' }}
-                />
+                {oppPlayer?.isBot ? (
+                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-white p-1">
+                    <img
+                      src="/assets/aistudio/IMG_2006_a8d0b45c.png"
+                      alt="ChatGPT"
+                      referrerPolicy="no-referrer"
+                      className="h-full w-full object-contain"
+                    />
+                  </span>
+                ) : (
+                  <span
+                    className="inline-block h-3.5 w-3.5 shrink-0 rounded-sm border border-white/25"
+                    style={{ backgroundColor: oppColor === 'w' ? '#FBF7EE' : '#1E2025' }}
+                  />
+                )}
                 <span className="truncate text-sm font-semibold text-[#F2EFE9]">
                   {oppPlayer ? oppPlayer.name : 'Ожидаем соперника'}
                 </span>
-                {oppPlayer && !oppPlayer.connected && (
+                {oppPlayer?.isBot && (
+                  <span className="text-xs text-emerald-400/90">бот</span>
+                )}
+                {oppPlayer && !oppPlayer.connected && !oppPlayer.isBot && (
                   <span className="text-xs text-amber-300/90">не в сети</span>
                 )}
               </div>
@@ -245,6 +278,9 @@ export function GameView({
               onMove={onMove}
               genghisEffect={genghisEffect}
               onGenghisComplete={onGenghisComplete}
+              molluskEffect={molluskEffect}
+              onSquareKicked={onSquareKicked}
+              onMolluskComplete={onMolluskComplete}
               hiddenSquares={hiddenSquares}
               scorchedSquares={scorchedSquares}
               isShakingHoard={isShakingHoard}
@@ -281,25 +317,35 @@ export function GameView({
                     видны только вам
                   </span>
                 </div>
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                   <button
                     type="button"
-                    disabled={!isPlaying || Boolean(genghisEffect)}
+                    disabled={!isPlaying || Boolean(genghisEffect) || Boolean(molluskEffect)}
                     onClick={() => onTriggerSpecial('genghis')}
-                    className="flex h-11 items-center justify-center gap-2 rounded-lg border border-[#C69B56]/55 bg-[#2C2115] px-4 text-sm font-semibold text-[#F6D58E] transition-colors hover:border-[#E3B25A] hover:bg-[#3A2B19] disabled:cursor-not-allowed disabled:opacity-45"
+                    className="flex h-11 items-center justify-center gap-1.5 rounded-lg border border-[#C69B56]/55 bg-[#2C2115] px-3 text-[13px] font-semibold text-[#F6D58E] transition-colors hover:border-[#E3B25A] hover:bg-[#3A2B19] disabled:cursor-not-allowed disabled:opacity-45"
                   >
                     <Flame className="h-4 w-4 shrink-0 text-[#E3B25A]" />
-                    <span className="whitespace-nowrap">Дебют Чингисхана</span>
+                    <span className="whitespace-nowrap">Чингисхан</span>
                   </button>
 
                   <button
                     type="button"
-                    disabled={!isPlaying}
+                    disabled={!isPlaying || Boolean(molluskEffect)}
                     onClick={() => onTriggerSpecial('old_god')}
-                    className="flex h-11 items-center justify-center gap-2 rounded-lg border border-red-500/55 bg-[#2D1416] px-4 text-sm font-semibold text-red-100 transition-colors hover:border-red-400 hover:bg-[#3D181B] disabled:cursor-not-allowed disabled:opacity-45"
+                    className="flex h-11 items-center justify-center gap-1.5 rounded-lg border border-red-500/55 bg-[#2D1416] px-3 text-[13px] font-semibold text-red-100 transition-colors hover:border-red-400 hover:bg-[#3D181B] disabled:cursor-not-allowed disabled:opacity-45"
                   >
                     <Zap className="h-4 w-4 shrink-0 text-red-400" />
-                    <span className="whitespace-nowrap">Дебют старого бога</span>
+                    <span className="whitespace-nowrap">Старый бог</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={!isPlaying || Boolean(molluskEffect)}
+                    onClick={() => onTriggerSpecial('mollusk')}
+                    className="flex h-11 items-center justify-center gap-1.5 rounded-lg border border-amber-400/55 bg-[#232018] px-3 text-[13px] font-semibold text-amber-100 transition-colors hover:border-amber-300 hover:bg-[#312B1E] disabled:cursor-not-allowed disabled:opacity-45"
+                  >
+                    <Cat className="h-4 w-4 shrink-0 text-amber-300" />
+                    <span className="whitespace-nowrap">Дебют малюска</span>
                   </button>
                 </div>
               </div>
@@ -407,6 +453,26 @@ export function GameView({
                   alt="Старый бог"
                   referrerPolicy="no-referrer"
                   className="h-full w-full object-cover"
+                />
+              </div>
+            )}
+            {game.status === 'mollusk_victory' && (
+              <div className="mx-auto mb-4 h-24 w-24 overflow-hidden rounded-full border-2 border-amber-400/80 bg-[#141214] p-1 shadow-[0_0_30px_rgba(245,158,11,0.45)]">
+                <img
+                  src="/assets/aistudio/BEDDC412-8DAB-4661-AC5E-D8D9098C1C6D_bd29d660.png"
+                  alt="Малюск"
+                  referrerPolicy="no-referrer"
+                  className="h-full w-full object-contain"
+                />
+              </div>
+            )}
+            {game.status === 'chatgpt_laser_victory' && (
+              <div className="mx-auto mb-4 flex h-24 w-24 items-center justify-center rounded-full border-2 border-red-500 bg-white p-4 shadow-[0_0_35px_rgba(239,68,68,0.65)]">
+                <img
+                  src="/assets/aistudio/IMG_2006_a8d0b45c.png"
+                  alt="ChatGPT"
+                  referrerPolicy="no-referrer"
+                  className="h-full w-full object-contain"
                 />
               </div>
             )}

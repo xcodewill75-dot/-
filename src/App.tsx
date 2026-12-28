@@ -12,6 +12,7 @@ import type { ChatMessage, EffectTriggerEvent, RoomStatePayload } from './types/
 import { Lobby } from './components/Lobby.tsx';
 import { GameView } from './components/GameView.tsx';
 import { OldGodOverlay } from './components/OldGodOverlay.tsx';
+import { ChatGptLaserOverlay } from './components/ChatGptLaserOverlay.tsx';
 import { sound } from './utils/sound.ts';
 
 const SESSION_KEY = 'ladya_session_id';
@@ -99,6 +100,16 @@ export default function App() {
     destroyed: DestroyedSnapshot[];
   } | null>(null);
 
+  const [molluskEffect, setMolluskEffect] = useState<{
+    eventId: string;
+    destroyed: DestroyedSnapshot[];
+  } | null>(null);
+
+  const [chatGptLaserEffect, setChatGptLaserEffect] = useState<{
+    eventId: string;
+    destroyed: DestroyedSnapshot[];
+  } | null>(null);
+
   // Keep refs of current room board for freezing right when effect triggers
   const latestBoardRef = useRef<GameState['board'] | null>(null);
   useEffect(() => {
@@ -146,11 +157,15 @@ export default function App() {
               }
             }
           }
-          // Show end modal automatically on normal game end (Old God delays until animation finishes)
+          // Show end modal automatically on normal game end (special effects delay until animation finishes)
           const wasPlaying = prev.game.status === 'playing' || prev.game.status === 'check';
           const isNowOver =
             payload.game.status !== 'playing' && payload.game.status !== 'check';
-          if (wasPlaying && isNowOver && payload.game.status !== 'old_god_victory') {
+          const isAnimatedEnd =
+            payload.game.status === 'old_god_victory' ||
+            payload.game.status === 'mollusk_victory' ||
+            payload.game.status === 'chatgpt_laser_victory';
+          if (wasPlaying && isNowOver && !isAnimatedEnd) {
             setShowEndModal(true);
           }
           if (payload.game.status === 'playing' && !wasPlaying) {
@@ -180,6 +195,8 @@ export default function App() {
     socket.on('effect:clear', () => {
       setGenghisEffect(null);
       setOldGodEffect(null);
+      setMolluskEffect(null);
+      setChatGptLaserEffect(null);
       setFrozenBoard(null);
       setHiddenSquares(new Set());
       setScorchedSquares(new Set());
@@ -215,6 +232,39 @@ export default function App() {
         setScorchedSquares(new Set());
         setShowEndModal(false);
         setOldGodEffect({
+          eventId: evt.eventId,
+          destroyed: evt.destroyed,
+        });
+        return;
+      }
+
+      if (evt.effect === 'mollusk') {
+        if (latestBoardRef.current) {
+          setFrozenBoard(latestBoardRef.current.map((r) => r.map((c) => (c ? { ...c } : null))));
+        }
+        setHiddenSquares(new Set());
+        setScorchedSquares(new Set());
+        setShowEndModal(false);
+        setMolluskEffect({
+          eventId: evt.eventId,
+          destroyed: evt.destroyed,
+        });
+        return;
+      }
+
+      if (evt.effect === 'chatgpt_laser') {
+        // Use the post-move board (player blunder piece is already on its new square!)
+        setFrozenBoard(evt.nextGame.board.map((r) => r.map((c) => (c ? { ...c } : null))));
+        // Wait — restore destroyed player pieces temporarily so the laser visibly wipes them all in one blast!
+        const restored = evt.nextGame.board.map((r) => r.map((c) => (c ? { ...c } : null)));
+        for (const d of evt.destroyed) {
+          restored[d.square.row][d.square.col] = { ...d.piece };
+        }
+        setFrozenBoard(restored);
+        setHiddenSquares(new Set());
+        setScorchedSquares(new Set());
+        setShowEndModal(false);
+        setChatGptLaserEffect({
           eventId: evt.eventId,
           destroyed: evt.destroyed,
         });
@@ -276,6 +326,37 @@ export default function App() {
         setFrozenBoard(null);
         setShowEndModal(false);
         updateUrlRoom(res.room.code);
+      }
+    );
+  };
+
+  const handleCreateBotRoom = (name: string, preferredColor: 'w' | 'b' | 'random') => {
+    sound.unlock();
+    const socket = socketRef.current;
+    if (!socket) return;
+    setError(null);
+    setIsConnecting(true);
+    persistName(name);
+
+    socket.emit(
+      'room:create_bot',
+      { name, preferredColor, sessionId: sessionIdRef.current },
+      (res: { ok: boolean; error?: string; hostToken?: string; room?: RoomStatePayload }) => {
+        setIsConnecting(false);
+        if (!res?.ok || !res.room) {
+          setError(res?.error || 'Не удалось начать партию с ChatGPT.');
+          return;
+        }
+        if (res.hostToken) {
+          saveHostToken(res.room.code, res.hostToken);
+        }
+        activeCodeRef.current = res.room.code;
+        setRoom(res.room);
+        setScorchedSquares(new Set());
+        setHiddenSquares(new Set());
+        setFrozenBoard(null);
+        setShowEndModal(false);
+        updateUrlRoom(null);
       }
     );
   };
@@ -365,6 +446,8 @@ export default function App() {
     setRoom(null);
     setGenghisEffect(null);
     setOldGodEffect(null);
+    setMolluskEffect(null);
+    setChatGptLaserEffect(null);
     setFrozenBoard(null);
     setHiddenSquares(new Set());
     setScorchedSquares(new Set());
@@ -372,7 +455,7 @@ export default function App() {
     updateUrlRoom(null);
   }, []);
 
-  const handleTriggerSpecial = useCallback((effect: 'genghis' | 'old_god') => {
+  const handleTriggerSpecial = useCallback((effect: 'genghis' | 'old_god' | 'mollusk') => {
     sound.unlock();
     const socket = socketRef.current;
     const code = activeCodeRef.current;
@@ -405,8 +488,30 @@ export default function App() {
     });
   }, []);
 
+  const handleSquareKicked = useCallback((key: string) => {
+    setHiddenSquares((prev) => {
+      const next = new Set(prev);
+      next.add(key);
+      return next;
+    });
+  }, []);
+
   const handleOldGodComplete = useCallback(() => {
     setOldGodEffect(null);
+    setFrozenBoard(null);
+    setHiddenSquares(new Set());
+    setShowEndModal(true);
+  }, []);
+
+  const handleMolluskComplete = useCallback(() => {
+    setMolluskEffect(null);
+    setFrozenBoard(null);
+    setHiddenSquares(new Set());
+    setShowEndModal(true);
+  }, []);
+
+  const handleChatGptLaserComplete = useCallback(() => {
+    setChatGptLaserEffect(null);
     setFrozenBoard(null);
     setHiddenSquares(new Set());
     setShowEndModal(true);
@@ -427,6 +532,7 @@ export default function App() {
         initialRoomCode={initialRoomCode}
         initialName={savedName}
         onCreateRoom={handleCreateRoom}
+        onCreateBotRoom={handleCreateBotRoom}
         onJoinRoom={handleJoinRoom}
         error={error}
         isConnecting={isConnecting}
@@ -449,6 +555,9 @@ export default function App() {
         onTriggerSpecial={handleTriggerSpecial}
         genghisEffect={genghisEffect}
         onGenghisComplete={handleGenghisComplete}
+        molluskEffect={molluskEffect}
+        onSquareKicked={handleSquareKicked}
+        onMolluskComplete={handleMolluskComplete}
         hiddenSquares={hiddenSquares}
         scorchedSquares={scorchedSquares}
         isShakingHoard={Boolean(genghisEffect)}
@@ -464,6 +573,15 @@ export default function App() {
           destroyed={oldGodEffect.destroyed}
           onSquareVaporized={handleSquareVaporized}
           onComplete={handleOldGodComplete}
+        />
+      )}
+
+      {chatGptLaserEffect && (
+        <ChatGptLaserOverlay
+          key={chatGptLaserEffect.eventId}
+          destroyed={chatGptLaserEffect.destroyed}
+          onSquareVaporized={handleSquareVaporized}
+          onComplete={handleChatGptLaserComplete}
         />
       )}
     </>

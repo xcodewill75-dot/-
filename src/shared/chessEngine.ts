@@ -20,7 +20,7 @@ export interface MoveRecord {
   captured?: PieceType;
   promotion?: PieceType;
   notation: string;
-  special?: 'genghis' | 'old_god';
+  special?: 'genghis' | 'old_god' | 'mollusk' | 'chatgpt_laser';
   timestamp: number;
 }
 
@@ -38,7 +38,9 @@ export type GameStatus =
   | 'stalemate'
   | 'draw'
   | 'resigned'
-  | 'old_god_victory';
+  | 'old_god_victory'
+  | 'mollusk_victory'
+  | 'chatgpt_laser_victory';
 
 export interface GameState {
   board: (Piece | null)[][];
@@ -59,6 +61,7 @@ export interface GameState {
   inCheckColor: PieceColor | null;
   genghisUsed: boolean;
   oldGodUsed: boolean;
+  molluskUsed: boolean;
 }
 
 export interface TransformationSnapshot {
@@ -117,6 +120,7 @@ export function createInitialGameState(): GameState {
     inCheckColor: null,
     genghisUsed: false,
     oldGodUsed: false,
+    molluskUsed: false,
   };
 }
 
@@ -567,6 +571,7 @@ export function applyMove(
     inCheckColor: null,
     genghisUsed: state.genghisUsed,
     oldGodUsed: state.oldGodUsed,
+    molluskUsed: state.molluskUsed,
   };
 
   const enemyInCheck = isKingInCheck(nextBoard, nextTurn);
@@ -795,3 +800,366 @@ export function getMaterialScore(board: (Piece | null)[][]): { w: number; b: num
   }
   return { w, b, diff: w - b };
 }
+
+const PIECE_VALUES: Record<PieceType, number> = {
+  p: 1,
+  n: 3,
+  b: 3,
+  r: 5,
+  q: 9,
+  k: 100,
+};
+
+/**
+ * Returns all piece types of `byColor` currently attacking `target` (ignoring pins for fast threat check).
+ */
+export function getAttackersOfSquare(
+  board: (Piece | null)[][],
+  target: Square,
+  byColor: PieceColor
+): PieceType[] {
+  const attackers: PieceType[] = [];
+  const { row: tr, col: tc } = target;
+
+  // Pawns
+  const pawnDir = byColor === 'w' ? 1 : -1;
+  const pr = tr + pawnDir;
+  for (const dc of [-1, 1]) {
+    if (inBounds(pr, tc + dc)) {
+      const p = board[pr][tc + dc];
+      if (p && p.color === byColor && p.type === 'p') attackers.push('p');
+    }
+  }
+
+  // Knights
+  const knightOffsets = [
+    [-2, -1], [-2, 1], [-1, -2], [-1, 2],
+    [1, -2], [1, 2], [2, -1], [2, 1],
+  ];
+  for (const [dr, dc] of knightOffsets) {
+    const nr = tr + dr;
+    const nc = tc + dc;
+    if (inBounds(nr, nc)) {
+      const p = board[nr][nc];
+      if (p && p.color === byColor && p.type === 'n') attackers.push('n');
+    }
+  }
+
+  // King
+  for (let dr = -1; dr <= 1; dr++) {
+    for (let dc = -1; dc <= 1; dc++) {
+      if (dr === 0 && dc === 0) continue;
+      const nr = tr + dr;
+      const nc = tc + dc;
+      if (inBounds(nr, nc)) {
+        const p = board[nr][nc];
+        if (p && p.color === byColor && p.type === 'k') attackers.push('k');
+      }
+    }
+  }
+
+  // Orthogonal rays
+  const orthoDirs = [[-1, 0], [1, 0], [0, -1], [0, 1]];
+  for (const [dr, dc] of orthoDirs) {
+    let nr = tr + dr;
+    let nc = tc + dc;
+    while (inBounds(nr, nc)) {
+      const p = board[nr][nc];
+      if (p) {
+        if (p.color === byColor && (p.type === 'r' || p.type === 'q')) {
+          attackers.push(p.type);
+        }
+        break;
+      }
+      nr += dr;
+      nc += dc;
+    }
+  }
+
+  // Diagonal rays
+  const diagDirs = [[-1, -1], [-1, 1], [1, -1], [1, 1]];
+  for (const [dr, dc] of diagDirs) {
+    let nr = tr + dr;
+    let nc = tc + dc;
+    while (inBounds(nr, nc)) {
+      const p = board[nr][nc];
+      if (p) {
+        if (p.color === byColor && (p.type === 'b' || p.type === 'q')) {
+          attackers.push(p.type);
+        }
+        break;
+      }
+      nr += dr;
+      nc += dc;
+    }
+  }
+
+  return attackers;
+}
+
+/**
+ * Checks if a player just made an absurdly bad blunder (e.g., hanging the Queen for free,
+ * moving the Queen straight into a pawn/minor/rook capture without fair trade, or leaving
+ * the Queen / Rook hanging for free).
+ */
+export function isTerribleBlunder(
+  prevState: GameState,
+  nextState: GameState,
+  from: Square,
+  to: Square,
+  playerColor: PieceColor
+): boolean {
+  if (nextState.status !== 'playing' && nextState.status !== 'check') return false;
+
+  const movedPiece = prevState.board[from.row]?.[from.col];
+  if (!movedPiece || movedPiece.color !== playerColor) return false;
+
+  const capturedPiece = prevState.board[to.row]?.[to.col];
+  const capturedVal = capturedPiece ? PIECE_VALUES[capturedPiece.type] : 0;
+  const enemy = oppositeColor(playerColor);
+
+  // Check if moved piece is immediately blundered (Queen or Rook)
+  const attackersAfter = getAttackersOfSquare(nextState.board, to, enemy);
+  if (attackersAfter.length > 0) {
+    const defendersAfter = getAttackersOfSquare(nextState.board, to, playerColor);
+    const minAttackerVal = Math.min(...attackersAfter.map((t) => PIECE_VALUES[t]));
+
+    // Hanging Queen: moved Queen to attacked square where it's undefended OR attacked by weaker piece
+    if (movedPiece.type === 'q' && capturedVal < 9) {
+      if (defendersAfter.length === 0 || minAttackerVal < 9) {
+        return true;
+      }
+    }
+
+    // Blatant free Rook blunder (moved Rook to attacked square undefended or attacked by pawn/minor without trading equal)
+    if (movedPiece.type === 'r' && capturedVal < 5) {
+      if (defendersAfter.length === 0 || minAttackerVal < 5) {
+        return true;
+      }
+    }
+  }
+
+  // Also detect leaving an existing Queen blatantly en prise after moving something else
+  for (let r = 0; r < 8; r++) {
+    for (let c = 0; c < 8; c++) {
+      const p = nextState.board[r][c];
+      if (!p || p.color !== playerColor || p.type !== 'q') continue;
+      if (r === to.row && c === to.col) continue;
+      const sq = { row: r, col: c };
+      const atk = getAttackersOfSquare(nextState.board, sq, enemy);
+      if (atk.length === 0) continue;
+      const def = getAttackersOfSquare(nextState.board, sq, playerColor);
+      const minAtk = Math.min(...atk.map((t) => PIECE_VALUES[t]));
+      // Queen was left hanging AND wasn't already traded for an enemy queen
+      if (capturedVal < 9 && (def.length === 0 || minAtk < 9)) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Simple, responsive chess AI for ChatGPT: prioritizes checkmates, captures,
+ * safe squares, center control, and piece development.
+ */
+export function pickBotMove(
+  state: GameState,
+  botColor: PieceColor
+): { from: Square; to: Square; promotion?: PieceType } | null {
+  if (state.status !== 'playing' && state.status !== 'check') return null;
+  if (state.turn !== botColor) return null;
+
+  const enemy = oppositeColor(botColor);
+  const candidates: {
+    from: Square;
+    to: Square;
+    promotion?: PieceType;
+    score: number;
+  }[] = [];
+
+  for (let r = 0; r < 8; r++) {
+    for (let c = 0; c < 8; c++) {
+      const piece = state.board[r][c];
+      if (!piece || piece.color !== botColor) continue;
+      const from = { row: r, col: c };
+      const legal = getLegalMovesForSquare(state, from);
+      for (const to of legal) {
+        const promo: PieceType | undefined = isPromotionMove(state, from, to) ? 'q' : undefined;
+        const next = applyMove(state, from, to, promo ?? 'q');
+        if (!next) continue;
+
+        let score = 0;
+        if (next.status === 'checkmate' && next.winner === botColor) {
+          score += 10000;
+        } else if (next.status === 'check') {
+          score += 1.4;
+        }
+
+        const victim = state.board[to.row][to.col];
+        if (victim) {
+          score += PIECE_VALUES[victim.type] * 10 - PIECE_VALUES[piece.type] * 0.4;
+        } else if (piece.type === 'p' && to.col !== from.col) {
+          // En passant capture
+          score += 9.5;
+        }
+
+        if (promo === 'q') {
+          score += 80;
+        }
+
+        // Penalize walking into an unprotected attack or weaker attacker
+        const atk = getAttackersOfSquare(next.board, to, enemy);
+        if (atk.length > 0) {
+          const def = getAttackersOfSquare(next.board, to, botColor);
+          const minAtk = Math.min(...atk.map((t) => PIECE_VALUES[t]));
+          const myVal = PIECE_VALUES[promo ?? piece.type];
+          if (def.length === 0) {
+            score -= myVal * 9;
+          } else if (minAtk < myVal) {
+            score -= (myVal - minAtk) * 8;
+          }
+        }
+
+        // Mild center control + opening development bonus
+        const centerDist = Math.abs(to.row - 3.5) + Math.abs(to.col - 3.5);
+        score += (7 - centerDist) * 0.25;
+        if ((piece.type === 'n' || piece.type === 'b') && (from.row === 0 || from.row === 7)) {
+          score += 0.9;
+        }
+
+        // Slight randomness for natural play
+        score += Math.random() * 0.35;
+
+        candidates.push({ from, to, promotion: promo, score });
+      }
+    }
+  }
+
+  if (candidates.length === 0) return null;
+  candidates.sort((a, b) => b.score - a.score);
+  return {
+    from: candidates[0].from,
+    to: candidates[0].to,
+    promotion: candidates[0].promotion,
+  };
+}
+
+/**
+ * ChatGPT Blunder Punishment: vaporizes ALL of the player's pieces in one laser blast!
+ */
+export function applyChatGptLaserGambit(
+  state: GameState,
+  botColor: PieceColor
+): { nextState: GameState; destroyed: DestroyedSnapshot[] } {
+  const nextBoard = cloneBoard(state.board);
+  const destroyed: DestroyedSnapshot[] = [];
+  const victimColor = oppositeColor(botColor);
+
+  for (let r = 0; r < 8; r++) {
+    for (let c = 0; c < 8; c++) {
+      const p = nextBoard[r][c];
+      if (p && p.color === victimColor) {
+        destroyed.push({
+          square: { row: r, col: c },
+          piece: { ...p },
+        });
+        nextBoard[r][c] = null;
+      }
+    }
+  }
+
+  const nextCaptured = {
+    w: [...state.captured.w],
+    b: [...state.captured.b],
+  };
+  for (const item of destroyed) {
+    nextCaptured[victimColor].push(item.piece.type);
+  }
+
+  return {
+    nextState: {
+      ...state,
+      board: nextBoard,
+      captured: nextCaptured,
+      inCheckColor: null,
+      status: 'chatgpt_laser_victory',
+      winner: botColor,
+      winReason: 'ТА ПОШОЛ ТЫ НАХУЙ ПЬЯНЫЙ МАГНУС!',
+      history: [
+        ...state.history,
+        {
+          from: { row: 0, col: 0 },
+          to: { row: 0, col: 0 },
+          piece: 'k',
+          color: botColor,
+          notation: 'Лазер ChatGPT',
+          special: 'chatgpt_laser',
+          timestamp: Date.now(),
+        },
+      ],
+    },
+    destroyed,
+  };
+}
+
+/**
+ * Mollusk Debut: summons the black cat «малюск» who kicks every opponent piece off the board!
+ */
+export function applyMolluskGambit(
+  state: GameState,
+  hostColor: PieceColor
+): { nextState: GameState; destroyed: DestroyedSnapshot[] } {
+  const nextBoard = cloneBoard(state.board);
+  const destroyed: DestroyedSnapshot[] = [];
+  const enemy = oppositeColor(hostColor);
+
+  for (let r = 0; r < 8; r++) {
+    for (let c = 0; c < 8; c++) {
+      const p = nextBoard[r][c];
+      if (p && p.color === enemy) {
+        destroyed.push({
+          square: { row: r, col: c },
+          piece: { ...p },
+        });
+        nextBoard[r][c] = null;
+      }
+    }
+  }
+
+  const nextCaptured = {
+    w: [...state.captured.w],
+    b: [...state.captured.b],
+  };
+  for (const item of destroyed) {
+    nextCaptured[enemy].push(item.piece.type);
+  }
+
+  return {
+    nextState: {
+      ...state,
+      board: nextBoard,
+      captured: nextCaptured,
+      inCheckColor: null,
+      status: 'mollusk_victory',
+      winner: hostColor,
+      winReason: 'Дебют малюска · я че пьяный?',
+      molluskUsed: true,
+      history: [
+        ...state.history,
+        {
+          from: { row: 0, col: 0 },
+          to: { row: 0, col: 0 },
+          piece: 'k',
+          color: hostColor,
+          notation: 'Дебют малюска',
+          special: 'mollusk',
+          timestamp: Date.now(),
+        },
+      ],
+    },
+    destroyed,
+  };
+}
+

@@ -1,10 +1,12 @@
 // Audio engine: real MP3 playback for Old God + Web Audio API SFX for chess & cavalry
 
 const OLD_GOD_AUDIO_SRC = '/assets/aistudio/staryi-bog-zdes_t1cKz9n_2_f165d6c9.mp3';
+const CHATGPT_LASER_AUDIO_SRC = '/assets/aistudio/4bd08c8067970b7_f14168f6.mp3';
 
 class SoundEngine {
   private ctx: AudioContext | null = null;
   private oldGodAudio: HTMLAudioElement | null = null;
+  private chatGptLaserAudio: HTMLAudioElement | null = null;
   private unlocked = false;
   public muted = false;
 
@@ -32,21 +34,26 @@ class SoundEngine {
         this.oldGodAudio.preload = 'auto';
         this.oldGodAudio.load();
       }
-      // Prime HTML5 audio softly on first user gesture so opponent hears remote trigger
-      const a = this.oldGodAudio;
-      const prevVol = a.volume;
-      a.volume = 0;
-      const p = a.play();
-      if (p && typeof p.then === 'function') {
-        p.then(() => {
-          a.pause();
-          a.currentTime = 0;
+      if (!this.chatGptLaserAudio) {
+        this.chatGptLaserAudio = new Audio(CHATGPT_LASER_AUDIO_SRC);
+        this.chatGptLaserAudio.preload = 'auto';
+        this.chatGptLaserAudio.load();
+      }
+      for (const a of [this.oldGodAudio, this.chatGptLaserAudio]) {
+        const prevVol = a.volume;
+        a.volume = 0;
+        const p = a.play();
+        if (p && typeof p.then === 'function') {
+          p.then(() => {
+            a.pause();
+            a.currentTime = 0;
+            a.volume = prevVol || 1;
+          }).catch(() => {
+            a.volume = prevVol || 1;
+          });
+        } else {
           a.volume = prevVol || 1;
-        }).catch(() => {
-          a.volume = prevVol || 1;
-        });
-      } else {
-        a.volume = prevVol || 1;
+        }
       }
     } catch {
       // Ignore autoplay priming errors
@@ -229,6 +236,69 @@ class SoundEngine {
       this.oldGodAudio.pause();
       this.oldGodAudio.currentTime = 0;
     }
+    if (this.chatGptLaserAudio) {
+      this.chatGptLaserAudio.pause();
+      this.chatGptLaserAudio.currentTime = 0;
+    }
+  }
+
+  /** Plays the uploaded ChatGPT laser blast explosion audio */
+  public async playChatGptLaserAudio(): Promise<boolean> {
+    if (this.muted || typeof window === 'undefined') return true;
+    try {
+      if (!this.chatGptLaserAudio) {
+        this.chatGptLaserAudio = new Audio(CHATGPT_LASER_AUDIO_SRC);
+      }
+      this.chatGptLaserAudio.pause();
+      this.chatGptLaserAudio.currentTime = 0;
+      this.chatGptLaserAudio.volume = 1;
+      await this.chatGptLaserAudio.play();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Short playful meow synth when «малюск» enters the board */
+  public playMeow() {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(480, now);
+    osc.frequency.exponentialRampToValueAtTime(790, now + 0.14);
+    osc.frequency.exponentialRampToValueAtTime(440, now + 0.42);
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.14, now + 0.06);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.45);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.46);
+  }
+
+  /** Snappy comic kick/thwack sound as «малюск» boots each enemy piece off the board */
+  public playKick(pitchOffset = 1) {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(220 * pitchOffset, now);
+    osc.frequency.exponentialRampToValueAtTime(55, now + 0.11);
+    gain.gain.setValueAtTime(0.16, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(1100, now);
+    osc.connect(filter);
+    filter.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.13);
   }
 
   public playLaserZap(intensity = 1) {

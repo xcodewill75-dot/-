@@ -5,11 +5,15 @@ import path from 'path';
 import fs from 'fs';
 import { Server } from 'socket.io';
 import {
+  applyChatGptLaserGambit,
   applyGenghisKhanGambit,
+  applyMolluskGambit,
   applyMove,
   applyOldGodGambit,
   createInitialGameState,
+  isTerribleBlunder,
   oppositeColor,
+  pickBotMove,
 } from './src/shared/chessEngine.ts';
 import type {
   DestroyedSnapshot,
@@ -26,12 +30,14 @@ interface PlayerSlot {
   name: string;
   color: PieceColor;
   connected: boolean;
+  isBot?: boolean;
 }
 
 interface ChatMessage {
   id: string;
   senderName: string;
   senderColor: PieceColor | 'system';
+  isBot?: boolean;
   text: string;
   timestamp: number;
 }
@@ -40,10 +46,11 @@ interface RoomStatePayload {
   code: string;
   myColor: PieceColor;
   isHost: boolean;
+  isBotGame: boolean;
   hostColor: PieceColor;
   players: {
-    w: { name: string; connected: boolean } | null;
-    b: { name: string; connected: boolean } | null;
+    w: { name: string; connected: boolean; isBot?: boolean } | null;
+    b: { name: string; connected: boolean; isBot?: boolean } | null;
   };
   game: GameState;
   messages: ChatMessage[];
@@ -55,6 +62,9 @@ interface Room {
   hostToken: string;
   hostColor: PieceColor;
   hostSessionId: string;
+  isBotGame: boolean;
+  botTimer: ReturnType<typeof setTimeout> | null;
+  botChatTimer: ReturnType<typeof setTimeout> | null;
   players: {
     w: PlayerSlot | null;
     b: PlayerSlot | null;
@@ -106,8 +116,12 @@ function sanitizeChat(raw: unknown): string {
 
 function publicPlayers(room: Room) {
   return {
-    w: room.players.w ? { name: room.players.w.name, connected: room.players.w.connected } : null,
-    b: room.players.b ? { name: room.players.b.name, connected: room.players.b.connected } : null,
+    w: room.players.w
+      ? { name: room.players.w.name, connected: room.players.w.connected, isBot: room.players.w.isBot }
+      : null,
+    b: room.players.b
+      ? { name: room.players.b.name, connected: room.players.b.connected, isBot: room.players.b.isBot }
+      : null,
   };
 }
 
@@ -124,11 +138,37 @@ function addSystemMessage(room: Room, text: string): ChatMessage {
   return msg;
 }
 
+function addBotMessage(room: Room, botColor: PieceColor, text: string): ChatMessage {
+  const msg: ChatMessage = {
+    id: crypto.randomUUID(),
+    senderName: 'ChatGPT',
+    senderColor: botColor,
+    isBot: true,
+    text,
+    timestamp: Date.now(),
+  };
+  room.messages.push(msg);
+  if (room.messages.length > 200) room.messages.shift();
+  return msg;
+}
+
+function clearBotTimers(room: Room) {
+  if (room.botTimer) {
+    clearTimeout(room.botTimer);
+    room.botTimer = null;
+  }
+  if (room.botChatTimer) {
+    clearTimeout(room.botChatTimer);
+    room.botChatTimer = null;
+  }
+}
+
 function buildPayloadForSlot(room: Room, color: PieceColor, isHost: boolean): RoomStatePayload {
   return {
     code: room.code,
     myColor: color,
     isHost,
+    isBotGame: room.isBotGame,
     hostColor: room.hostColor,
     players: publicPlayers(room),
     game: room.game,
@@ -178,16 +218,46 @@ async function startServer() {
     const slots: PieceColor[] = ['w', 'b'];
     for (const c of slots) {
       const slot = room.players[c];
-      if (!slot || !slot.connected) continue;
+      if (!slot || !slot.connected || slot.isBot) continue;
       const isHost = slot.sessionId === room.hostSessionId;
       io.to(slot.socketId).emit('room:state', buildPayloadForSlot(room, c, isHost));
     }
   }
 
+  function scheduleBotMove(room: Room, delayMs = 640) {
+    if (!room.isBotGame) return;
+    if (room.botTimer) {
+      clearTimeout(room.botTimer);
+      room.botTimer = null;
+    }
+    const botColor = oppositeColor(room.hostColor);
+    if (room.game.status !== 'playing' && room.game.status !== 'check') return;
+    if (room.game.turn !== botColor) return;
+
+    room.botTimer = setTimeout(() => {
+      room.botTimer = null;
+      if (!rooms.has(room.code)) return;
+      if (room.game.status !== 'playing' && room.game.status !== 'check') return;
+      if (room.game.turn !== botColor) return;
+
+      const move = pickBotMove(room.game, botColor);
+      if (!move) return;
+      const next = applyMove(room.game, move.from, move.to, move.promotion ?? 'q');
+      if (!next) return;
+      room.game = next;
+      room.lastActivity = Date.now();
+      emitRoomUpdate(room);
+    }, delayMs);
+  }
+
   function findSlotBySocket(socketId: string): { room: Room; slot: PlayerSlot } | null {
     for (const room of rooms.values()) {
-      if (room.players.w?.socketId === socketId) return { room, slot: room.players.w };
-      if (room.players.b?.socketId === socketId) return { room, slot: room.players.b };
+      if (room.players.w?.socketId === socketId && !room.players.w.isBot) {
+        return { room, slot: room.players.w };
+      }
+      if (room.players.b?.socketId === socketId && !room.players.b.isBot) {
+        return { room, slot: room.players.b };
+      }
     }
     return null;
   }
@@ -215,6 +285,9 @@ async function startServer() {
           hostToken,
           hostColor,
           hostSessionId: sessionId,
+          isBotGame: false,
+          botTimer: null,
+          botChatTimer: null,
           players: {
             w: null,
             b: null,
@@ -237,6 +310,76 @@ async function startServer() {
         addSystemMessage(room, `Комната ${code} создана. Отправьте ссылку другу, чтобы начать партию.`);
         rooms.set(code, room);
         socket.join(code);
+
+        const statePayload = buildPayloadForSlot(room, hostColor, true);
+        if (ack) {
+          ack({ ok: true, hostToken, room: statePayload });
+        } else {
+          socket.emit('room:state', statePayload);
+        }
+      }
+    );
+
+    socket.on(
+      'room:create_bot',
+      (
+        payload: { name?: string; preferredColor?: 'w' | 'b' | 'random'; sessionId?: string },
+        ack?: (res: { ok: boolean; error?: string; hostToken?: string; room?: RoomStatePayload }) => void
+      ) => {
+        const name = sanitizeName(payload?.name, 'Игрок');
+        const sessionId = typeof payload?.sessionId === 'string' && payload.sessionId.length > 0
+          ? payload.sessionId
+          : crypto.randomUUID();
+        const pref = payload?.preferredColor || 'w';
+        const hostColor: PieceColor =
+          pref === 'random' ? (Math.random() < 0.5 ? 'w' : 'b') : pref;
+        const botColor = oppositeColor(hostColor);
+
+        const code = generateRoomCode();
+        const hostToken = crypto.randomBytes(16).toString('hex');
+
+        const room: Room = {
+          code,
+          hostToken,
+          hostColor,
+          hostSessionId: sessionId,
+          isBotGame: true,
+          botTimer: null,
+          botChatTimer: null,
+          players: {
+            w: null,
+            b: null,
+          },
+          game: createInitialGameState(),
+          messages: [],
+          rematchOfferedBy: null,
+          createdAt: Date.now(),
+          lastActivity: Date.now(),
+        };
+
+        room.players[hostColor] = {
+          sessionId,
+          socketId: socket.id,
+          name,
+          color: hostColor,
+          connected: true,
+        };
+        room.players[botColor] = {
+          sessionId: 'bot_chatgpt',
+          socketId: 'bot_chatgpt',
+          name: 'ChatGPT',
+          color: botColor,
+          connected: true,
+          isBot: true,
+        };
+
+        addSystemMessage(room, 'Партия против ИИ-бота ChatGPT началась.');
+        rooms.set(code, room);
+        socket.join(code);
+
+        if (botColor === 'w') {
+          scheduleBotMove(room, 650);
+        }
 
         const statePayload = buildPayloadForSlot(room, hostColor, true);
         if (ack) {
@@ -381,6 +524,7 @@ async function startServer() {
           return;
         }
 
+        const prevGame = room.game;
         const nextGame = applyMove(room.game, payload.from, payload.to, payload.promotion);
         if (!nextGame) {
           ack?.({ ok: false, error: 'Невозможный ход.' });
@@ -391,7 +535,35 @@ async function startServer() {
         room.rematchOfferedBy = null;
         room.lastActivity = Date.now();
 
+        // Check for absurd blunder against ChatGPT!
+        if (
+          room.isBotGame &&
+          !player.isBot &&
+          isTerribleBlunder(prevGame, nextGame, payload.from, payload.to, player.color)
+        ) {
+          clearBotTimers(room);
+          const botColor = oppositeColor(player.color);
+          const { nextState: nukedState, destroyed } = applyChatGptLaserGambit(nextGame, botColor);
+          room.game = nukedState;
+
+          const botMsg = addBotMessage(room, botColor, 'ТА ПОШОЛ ТЫ НАХУЙ ПЬЯНЫЙ МАГНУС!');
+          io.to(code).emit('effect:trigger', {
+            eventId: crypto.randomUUID(),
+            effect: 'chatgpt_laser',
+            actorColor: botColor,
+            destroyed: destroyed as DestroyedSnapshot[],
+            nextGame: nukedState,
+          });
+          io.to(code).emit('chat:message', botMsg);
+          emitRoomUpdate(room);
+          ack?.({ ok: true });
+          return;
+        }
+
         emitRoomUpdate(room);
+        if (room.isBotGame && !player.isBot) {
+          scheduleBotMove(room, 620);
+        }
         ack?.({ ok: true });
       }
     );
@@ -400,7 +572,7 @@ async function startServer() {
     socket.on(
       'game:special',
       (
-        payload: { code?: string; hostToken?: string; effect?: 'genghis' | 'old_god' },
+        payload: { code?: string; hostToken?: string; effect?: 'genghis' | 'old_god' | 'mollusk' },
         ack?: (res: { ok: boolean; error?: string }) => void
       ) => {
         const code = typeof payload?.code === 'string' ? payload.code.toUpperCase().trim() : '';
@@ -423,6 +595,7 @@ async function startServer() {
 
         room.lastActivity = Date.now();
         const eventId = crypto.randomUUID();
+        const botColor = oppositeColor(room.hostColor);
 
         if (payload.effect === 'genghis') {
           const { nextState, transformed } = applyGenghisKhanGambit(room.game, room.hostColor);
@@ -441,12 +614,22 @@ async function startServer() {
             nextGame: nextState,
           });
           io.to(code).emit('chat:message', sysMsg);
+
+          if (room.isBotGame) {
+            const botMsg = addBotMessage(room, botColor, 'это че нахуй');
+            io.to(code).emit('chat:message', botMsg);
+            if (room.game.turn === botColor) {
+              scheduleBotMove(room, 2600);
+            }
+          }
+
           emitRoomUpdate(room);
           ack?.({ ok: true });
           return;
         }
 
         if (payload.effect === 'old_god') {
+          clearBotTimers(room);
           const { nextState, destroyed } = applyOldGodGambit(room.game, room.hostColor);
           room.game = nextState;
           room.rematchOfferedBy = null;
@@ -460,6 +643,42 @@ async function startServer() {
             nextGame: nextState,
           });
           io.to(code).emit('chat:message', sysMsg);
+
+          if (room.isBotGame) {
+            const botMsg = addBotMessage(room, botColor, 'Это че нахуй ты ахуел фраер??');
+            io.to(code).emit('chat:message', botMsg);
+          }
+
+          emitRoomUpdate(room);
+          ack?.({ ok: true });
+          return;
+        }
+
+        if (payload.effect === 'mollusk') {
+          clearBotTimers(room);
+          const { nextState, destroyed } = applyMolluskGambit(room.game, room.hostColor);
+          room.game = nextState;
+          room.rematchOfferedBy = null;
+
+          const sysMsg = addSystemMessage(room, 'На доске появился малюск!');
+          io.to(code).emit('effect:trigger', {
+            eventId,
+            effect: 'mollusk',
+            actorColor: room.hostColor,
+            destroyed: destroyed as DestroyedSnapshot[],
+            nextGame: nextState,
+          });
+          io.to(code).emit('chat:message', sysMsg);
+
+          if (room.isBotGame) {
+            room.botChatTimer = setTimeout(() => {
+              room.botChatTimer = null;
+              if (!rooms.has(room.code)) return;
+              const botMsg = addBotMessage(room, botColor, 'я че пьяный?');
+              io.to(code).emit('chat:message', botMsg);
+            }, 4600);
+          }
+
           emitRoomUpdate(room);
           ack?.({ ok: true });
           return;
@@ -508,12 +727,14 @@ async function startServer() {
             : null;
       if (!player) return;
 
-      // Reset immediately if other player already offered OR if solo waiting
+      // Reset immediately if other player already offered, solo waiting, OR playing against ChatGPT
       if (
+        room.isBotGame ||
         (room.rematchOfferedBy && room.rematchOfferedBy !== player.color) ||
         !room.players.w ||
         !room.players.b
       ) {
+        clearBotTimers(room);
         // Swap colors on rematch while preserving host role!
         const oldW = room.players.w;
         const oldB = room.players.b;
@@ -528,6 +749,10 @@ async function startServer() {
         io.to(code).emit('chat:message', sysMsg);
         io.to(code).emit('effect:clear');
         emitRoomUpdate(room);
+
+        if (room.isBotGame && oppositeColor(room.hostColor) === 'w') {
+          scheduleBotMove(room, 650);
+        }
         return;
       }
 
@@ -578,10 +803,32 @@ async function startServer() {
   });
 
   if (!isProduction) {
+    process.env.DISABLE_HMR = 'true';
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: false,
+        ws: false,
+      },
       appType: 'spa',
+    });
+    app.get('/@vite/client', async (_req, res, next) => {
+      try {
+        const result = await vite.transformRequest('/@vite/client');
+        if (!result) {
+          next();
+          return;
+        }
+        const patched = result.code.replace(
+          'transport.connect(createHMRHandler(handleMessage));',
+          '/* HMR disabled in preview */'
+        );
+        res.setHeader('Content-Type', 'application/javascript');
+        res.send(patched);
+      } catch (err) {
+        next(err);
+      }
     });
     app.use(vite.middlewares);
   } else {

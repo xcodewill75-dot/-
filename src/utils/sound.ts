@@ -355,6 +355,103 @@ class SoundEngine {
     gain.connect(ctx.destination);
     noise.start(now);
   }
+
+  /** Crystalline cyan diamond chime for every Brilliant move (!!) */
+  public playBrilliant() {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    [880, 1174.66, 1567.98].forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      const t = now + i * 0.055;
+      osc.frequency.setValueAtTime(freq, t);
+      gain.gain.setValueAtTime(0.001, t);
+      gain.gain.linearRampToValueAtTime(0.09, t + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.38);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.4);
+    });
+  }
+
+  /** Bouncy PvZ-inspired pea shoot + splat pop */
+  public playPeashooterShoot() {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    // Shoot "p-too!"
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(520, now);
+    osc.frequency.exponentialRampToValueAtTime(160, now + 0.14);
+    gain.gain.setValueAtTime(0.22, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.17);
+
+    // Pea splat impact after projectile travels
+    const splatT = now + 0.58;
+    const splat = ctx.createOscillator();
+    const splatGain = ctx.createGain();
+    splat.type = 'triangle';
+    splat.frequency.setValueAtTime(280, splatT);
+    splat.frequency.exponentialRampToValueAtTime(65, splatT + 0.14);
+    splatGain.gain.setValueAtTime(0.24, splatT);
+    splatGain.gain.exponentialRampToValueAtTime(0.001, splatT + 0.16);
+    splat.connect(splatGain);
+    splatGain.connect(ctx.destination);
+    splat.start(splatT);
+    splat.stop(splatT + 0.17);
+  }
+
+  /** Deep heavy masonry slam for the Great Wall of China */
+  public playGreatWall() {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    [0, 0.24, 0.48].forEach((offset, i) => {
+      const t = now + offset;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(125 - i * 14, t);
+      osc.frequency.exponentialRampToValueAtTime(34, t + 0.34);
+      gain.gain.setValueAtTime(0.26, t);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.36);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.38);
+    });
+  }
+
+  /** Sneaky royal trumpet for Peter I decoy king swap */
+  public playPeterOne() {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    [392, 523.25, 659.25].forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      const t = now + i * 0.085;
+      osc.frequency.setValueAtTime(freq, t);
+      gain.gain.setValueAtTime(0.001, t);
+      gain.gain.linearRampToValueAtTime(0.11, t + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.34);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.36);
+    });
+  }
 }
 
 export const sound = new SoundEngine();

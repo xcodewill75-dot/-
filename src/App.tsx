@@ -3,6 +3,7 @@ import { io, Socket } from 'socket.io-client';
 import type {
   DestroyedSnapshot,
   GameState,
+  Piece,
   PieceColor,
   PieceType,
   Square,
@@ -11,6 +12,7 @@ import type {
 import type { ChatMessage, EffectTriggerEvent, RoomStatePayload } from './types/chess.ts';
 import { Lobby } from './components/Lobby.tsx';
 import { GameView } from './components/GameView.tsx';
+import type { SpecialEffectAction } from './components/GameView.tsx';
 import { OldGodOverlay } from './components/OldGodOverlay.tsx';
 import { ChatGptLaserOverlay } from './components/ChatGptLaserOverlay.tsx';
 import { sound } from './utils/sound.ts';
@@ -68,6 +70,7 @@ export default function App() {
   const sessionIdRef = useRef<string>(getOrCreateSessionId());
   const activeCodeRef = useRef<string | null>(null);
   const lastMoveCountRef = useRef<number>(0);
+  const toastTimerRef = useRef<number | null>(null);
 
   const [initialRoomCode] = useState<string>(readInitialRoomFromUrl);
   const [savedName] = useState<string>(() => {
@@ -83,6 +86,11 @@ export default function App() {
   const [isConnecting, setIsConnecting] = useState(false);
   const [muted, setMuted] = useState(false);
   const [showEndModal, setShowEndModal] = useState(false);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
+
+  // Interactive debut / cheat state
+  const [peashooterTargeting, setPeashooterTargeting] = useState(false);
+  const [opponentSelectedSquare, setOpponentSelectedSquare] = useState<Square | null>(null);
 
   // Visual staging state so animations run smoothly BEFORE pieces swap/vanish
   const [frozenBoard, setFrozenBoard] = useState<GameState['board'] | null>(null);
@@ -105,15 +113,40 @@ export default function App() {
     destroyed: DestroyedSnapshot[];
   } | null>(null);
 
+  const [peashooterEffect, setPeashooterEffect] = useState<{
+    eventId: string;
+    target: Square;
+    removedPiece: Piece;
+  } | null>(null);
+
+  const [greatWallEffect, setGreatWallEffect] = useState<{
+    eventId: string;
+    actorColor: PieceColor;
+    wallRows: number[];
+  } | null>(null);
+
   const [chatGptLaserEffect, setChatGptLaserEffect] = useState<{
     eventId: string;
     destroyed: DestroyedSnapshot[];
   } | null>(null);
 
-  // Keep refs of current room board for freezing right when effect triggers
+  const showToast = useCallback((msg: string) => {
+    setToastMsg(msg);
+    if (toastTimerRef.current) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setToastMsg(null);
+      toastTimerRef.current = null;
+    }, 3200);
+  }, []);
+
+  // Keep refs of current room board & color for effect triggers
   const latestBoardRef = useRef<GameState['board'] | null>(null);
+  const latestMyColorRef = useRef<PieceColor | null>(null);
   useEffect(() => {
     latestBoardRef.current = room?.game.board ?? null;
+    latestMyColorRef.current = room?.myColor ?? null;
   }, [room]);
 
   // Unlock browser audio on first interaction anywhere
@@ -140,15 +173,19 @@ export default function App() {
     socketRef.current = socket;
 
     socket.on('room:state', (payload: RoomStatePayload) => {
+      setOpponentSelectedSquare(payload.cheatActive ? payload.opponentSelectedSquare : null);
+
       setRoom((prev) => {
-        // Sound feedback for normal moves & checks
+        // Sound feedback for normal moves, checks & brilliant moves
         if (prev && payload.code === prev.code) {
           const prevLen = prev.game.history.length;
           const nextLen = payload.game.history.length;
           if (nextLen > prevLen) {
             const last = payload.game.history[nextLen - 1];
             if (!last.special) {
-              if (payload.game.status === 'check' || payload.game.status === 'checkmate') {
+              if (last.brilliant) {
+                sound.playBrilliant();
+              } else if (payload.game.status === 'check' || payload.game.status === 'checkmate') {
                 sound.playCheck();
               } else if (last.captured) {
                 sound.playCapture();
@@ -156,6 +193,12 @@ export default function App() {
                 sound.playMove();
               }
             }
+          }
+          if (
+            payload.game.lastFakeKingCapture &&
+            payload.game.lastFakeKingCapture !== prev.game.lastFakeKingCapture
+          ) {
+            showToast('Обманка! Это был ненастоящий король Петра I!');
           }
           // Show end modal automatically on normal game end (special effects delay until animation finishes)
           const wasPlaying = prev.game.status === 'playing' || prev.game.status === 'check';
@@ -178,6 +221,11 @@ export default function App() {
       activeCodeRef.current = payload.code;
     });
 
+    // Live host-only spy highlight (server only ever sends this to verified host with Cheater Mode active)
+    socket.on('cheat:opponent_piece', (sq: Square | null) => {
+      setOpponentSelectedSquare(sq ?? null);
+    });
+
     socket.on('chat:message', (msg: ChatMessage) => {
       setRoom((prev) => {
         if (!prev) return prev;
@@ -196,7 +244,11 @@ export default function App() {
       setGenghisEffect(null);
       setOldGodEffect(null);
       setMolluskEffect(null);
+      setPeashooterEffect(null);
+      setGreatWallEffect(null);
       setChatGptLaserEffect(null);
+      setPeashooterTargeting(false);
+      setOpponentSelectedSquare(null);
       setFrozenBoard(null);
       setHiddenSquares(new Set());
       setScorchedSquares(new Set());
@@ -206,7 +258,6 @@ export default function App() {
 
     socket.on('effect:trigger', (evt: EffectTriggerEvent) => {
       if (evt.effect === 'genghis') {
-        // Freeze the pre-transformation board & hide fleeing original pieces so overlay animates them cleanly
         if (latestBoardRef.current) {
           setFrozenBoard(latestBoardRef.current.map((r) => r.map((c) => (c ? { ...c } : null))));
         }
@@ -224,7 +275,6 @@ export default function App() {
       }
 
       if (evt.effect === 'old_god') {
-        // Freeze board so opponent pieces stay visible until laser hits each square!
         if (latestBoardRef.current) {
           setFrozenBoard(latestBoardRef.current.map((r) => r.map((c) => (c ? { ...c } : null))));
         }
@@ -252,10 +302,53 @@ export default function App() {
         return;
       }
 
+      if (evt.effect === 'peter_one') {
+        sound.playPeterOne();
+        if (evt.actorColor === latestMyColorRef.current) {
+          showToast('Пётр 1 активен! Настоящий король отмечен короной (видите только вы).');
+        } else {
+          showToast('Соперник применил «Дебют Петра 1»! Одна из его пешек — настоящий король.');
+        }
+        return;
+      }
+
+      if (evt.effect === 'diamond') {
+        sound.playBrilliant();
+        if (evt.actorColor === latestMyColorRef.current) {
+          showToast('Бриллиантовый гамбит включён! Каждый ваш ход — бриллиантовый!!');
+        } else {
+          showToast('Соперник включил «Бриллиантовый гамбит»!!');
+        }
+        return;
+      }
+
+      if (evt.effect === 'peashooter') {
+        // Freeze board so targeted enemy piece remains visible until the pea strikes!
+        if (latestBoardRef.current) {
+          const snap = latestBoardRef.current.map((r) => r.map((c) => (c ? { ...c } : null)));
+          snap[evt.target.row][evt.target.col] = { ...evt.removedPiece };
+          setFrozenBoard(snap);
+        }
+        setHiddenSquares(new Set());
+        setPeashooterTargeting(false);
+        setPeashooterEffect({
+          eventId: evt.eventId,
+          target: evt.target,
+          removedPiece: evt.removedPiece,
+        });
+        return;
+      }
+
+      if (evt.effect === 'great_wall') {
+        setGreatWallEffect({
+          eventId: evt.eventId,
+          actorColor: evt.actorColor,
+          wallRows: evt.wallRows,
+        });
+        return;
+      }
+
       if (evt.effect === 'chatgpt_laser') {
-        // Use the post-move board (player blunder piece is already on its new square!)
-        setFrozenBoard(evt.nextGame.board.map((r) => r.map((c) => (c ? { ...c } : null))));
-        // Wait — restore destroyed player pieces temporarily so the laser visibly wipes them all in one blast!
         const restored = evt.nextGame.board.map((r) => r.map((c) => (c ? { ...c } : null)));
         for (const d of evt.destroyed) {
           restored[d.square.row][d.square.col] = { ...d.piece };
@@ -272,10 +365,11 @@ export default function App() {
     });
 
     return () => {
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
       socket.disconnect();
       socketRef.current = null;
     };
-  }, []);
+  }, [showToast]);
 
   const persistName = (name: string) => {
     try {
@@ -321,6 +415,8 @@ export default function App() {
         }
         activeCodeRef.current = res.room.code;
         setRoom(res.room);
+        setOpponentSelectedSquare(null);
+        setPeashooterTargeting(false);
         setScorchedSquares(new Set());
         setHiddenSquares(new Set());
         setFrozenBoard(null);
@@ -352,6 +448,8 @@ export default function App() {
         }
         activeCodeRef.current = res.room.code;
         setRoom(res.room);
+        setOpponentSelectedSquare(null);
+        setPeashooterTargeting(false);
         setScorchedSquares(new Set());
         setHiddenSquares(new Set());
         setFrozenBoard(null);
@@ -388,6 +486,8 @@ export default function App() {
         }
         activeCodeRef.current = res.room.code;
         setRoom(res.room);
+        setOpponentSelectedSquare(res.room.cheatActive ? res.room.opponentSelectedSquare : null);
+        setPeashooterTargeting(false);
         setScorchedSquares(new Set());
         setHiddenSquares(new Set());
         setFrozenBoard(null);
@@ -410,6 +510,17 @@ export default function App() {
       from,
       to,
       promotion,
+    });
+  }, []);
+
+  const handleSelectedChange = useCallback((sq: Square | null) => {
+    const socket = socketRef.current;
+    const code = activeCodeRef.current;
+    if (!socket || !code) return;
+    socket.emit('game:select_piece', {
+      code,
+      sessionId: sessionIdRef.current,
+      square: sq,
     });
   }, []);
 
@@ -447,27 +558,51 @@ export default function App() {
     setGenghisEffect(null);
     setOldGodEffect(null);
     setMolluskEffect(null);
+    setPeashooterEffect(null);
+    setGreatWallEffect(null);
     setChatGptLaserEffect(null);
+    setPeashooterTargeting(false);
+    setOpponentSelectedSquare(null);
     setFrozenBoard(null);
     setHiddenSquares(new Set());
     setScorchedSquares(new Set());
     setShowEndModal(false);
+    setToastMsg(null);
     updateUrlRoom(null);
   }, []);
 
-  const handleTriggerSpecial = useCallback((effect: 'genghis' | 'old_god' | 'mollusk') => {
-    sound.unlock();
-    const socket = socketRef.current;
-    const code = activeCodeRef.current;
-    if (!socket || !code) return;
-    const hostToken = getSavedHostToken(code);
-    if (!hostToken) return;
-    socket.emit('game:special', {
-      code,
-      hostToken,
-      effect,
-    });
-  }, []);
+  const handleTriggerSpecial = useCallback(
+    (effect: SpecialEffectAction, target?: Square) => {
+      sound.unlock();
+      const socket = socketRef.current;
+      const code = activeCodeRef.current;
+      if (!socket || !code) return;
+      socket.emit(
+        'game:special',
+        {
+          code,
+          sessionId: sessionIdRef.current,
+          hostToken: getSavedHostToken(code),
+          effect,
+          target,
+        },
+        (res?: { ok: boolean; error?: string }) => {
+          if (res && !res.ok && res.error) {
+            showToast(res.error);
+          }
+        }
+      );
+    },
+    [showToast]
+  );
+
+  const handlePeashooterPick = useCallback(
+    (sq: Square) => {
+      setPeashooterTargeting(false);
+      handleTriggerSpecial('peashooter', sq);
+    },
+    [handleTriggerSpecial]
+  );
 
   const handleGenghisComplete = useCallback(() => {
     setGenghisEffect(null);
@@ -494,6 +629,24 @@ export default function App() {
       next.add(key);
       return next;
     });
+  }, []);
+
+  const handlePeashooterHit = useCallback((key: string) => {
+    setHiddenSquares((prev) => {
+      const next = new Set(prev);
+      next.add(key);
+      return next;
+    });
+  }, []);
+
+  const handlePeashooterComplete = useCallback(() => {
+    setPeashooterEffect(null);
+    setFrozenBoard(null);
+    setHiddenSquares(new Set());
+  }, []);
+
+  const handleGreatWallComplete = useCallback(() => {
+    setGreatWallEffect(null);
   }, []);
 
   const handleOldGodComplete = useCallback(() => {
@@ -547,6 +700,11 @@ export default function App() {
       <GameView
         room={room}
         displayBoard={displayBoard}
+        opponentSelectedSquare={opponentSelectedSquare}
+        peashooterTargeting={peashooterTargeting}
+        onTogglePeashooterTargeting={setPeashooterTargeting}
+        onPeashooterPick={handlePeashooterPick}
+        onSelectedChange={handleSelectedChange}
         onMove={handleMove}
         onSendChat={handleSendChat}
         onResign={handleResign}
@@ -558,13 +716,19 @@ export default function App() {
         molluskEffect={molluskEffect}
         onSquareKicked={handleSquareKicked}
         onMolluskComplete={handleMolluskComplete}
+        peashooterEffect={peashooterEffect}
+        onPeashooterHit={handlePeashooterHit}
+        onPeashooterComplete={handlePeashooterComplete}
+        greatWallEffect={greatWallEffect}
+        onGreatWallComplete={handleGreatWallComplete}
         hiddenSquares={hiddenSquares}
         scorchedSquares={scorchedSquares}
-        isShakingHoard={Boolean(genghisEffect)}
+        isShakingHoard={Boolean(genghisEffect || greatWallEffect)}
         muted={muted}
         onToggleMute={handleToggleMute}
         showEndModal={showEndModal}
         onDismissEndModal={() => setShowEndModal(false)}
+        toastMsg={toastMsg}
       />
 
       {oldGodEffect && (

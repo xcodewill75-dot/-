@@ -140,6 +140,51 @@
   animation: flashOut 0.42s ease-out forwards;
 }
 
+@keyframes peashooterEnter {
+  0% { opacity: 0; transform: translate3d(44px, -50%, 0) scale(0.75); }
+  24% { opacity: 1; transform: translate3d(-4px, -50%, 0) scale(1.06); }
+  36% { opacity: 1; transform: translate3d(0, -50%, 0) scale(1); }
+  52% { opacity: 1; transform: translate3d(12px, -50%, 0) scale(0.95, 1.07); }
+  66% { opacity: 1; transform: translate3d(-5px, -50%, 0) scale(1.06, 0.94); }
+  85% { opacity: 1; transform: translate3d(0, -50%, 0) scale(1); }
+  100% { opacity: 0; transform: translate3d(38px, -50%, 0) scale(0.8); }
+}
+
+.animate-peashooter-enter {
+  animation: peashooterEnter 1.45s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes peaDroplet {
+  0% { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+  100% { opacity: 0; transform: translate(calc(-50% + var(--px, 24px)), calc(-50% + var(--py, -24px))) scale(0.25); }
+}
+
+.animate-pea-droplet {
+  animation: peaDroplet 0.48s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes wallRise {
+  0% { opacity: 0; transform: scaleY(0.15) translateY(20px); }
+  30% { opacity: 0.95; transform: scaleY(1.06) translateY(-4px); }
+  50% { opacity: 0.85; transform: scaleY(1) translateY(0); }
+  100% { opacity: 0; transform: scaleY(1) translateY(0); }
+}
+
+.animate-wall-rise {
+  animation: wallRise 0.95s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes toastPop {
+  0% { opacity: 0; transform: translate(-50%, 10px) scale(0.96); }
+  12% { opacity: 1; transform: translate(-50%, 0) scale(1); }
+  85% { opacity: 1; transform: translate(-50%, 0) scale(1); }
+  100% { opacity: 0; transform: translate(-50%, -8px) scale(0.97); }
+}
+
+.animate-toast-pop {
+  animation: toastPop 3.2s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-hoard-shake,
   .animate-god-shake {

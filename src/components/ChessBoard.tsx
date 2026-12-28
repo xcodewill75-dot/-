@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { Crown, Crosshair, Eye, Gem } from 'lucide-react';
 import {
   getLegalMovesForSquare,
   isPromotionMove,
@@ -6,14 +7,19 @@ import {
 import type {
   DestroyedSnapshot,
   GameState,
+  PeterOneState,
+  Piece,
   PieceColor,
   PieceType,
   Square,
   TransformationSnapshot,
 } from '../shared/chessEngine.ts';
+import type { BestMoveHint } from '../types/chess.ts';
 import { ChessPieceIcon } from './ChessPieces.tsx';
 import { GenghisOverlay } from './GenghisOverlay.tsx';
 import { MolluskOverlay } from './MolluskOverlay.tsx';
+import { PeashooterOverlay } from './PeashooterOverlay.tsx';
+import { GreatWallOverlay } from './GreatWallOverlay.tsx';
 
 const FILES = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
 
@@ -22,6 +28,12 @@ interface ChessBoardProps {
   displayBoard: GameState['board'];
   orientation: PieceColor;
   canInteract: boolean;
+  myPeterOne: PeterOneState | null;
+  peashooterTargeting: boolean;
+  onPeashooterPick: (sq: Square) => void;
+  bestMove: BestMoveHint | null;
+  opponentSelectedSquare: Square | null;
+  onSelectedChange: (sq: Square | null) => void;
   onMove: (from: Square, to: Square, promotion?: PieceType) => void;
   genghisEffect: {
     eventId: string;
@@ -35,9 +47,31 @@ interface ChessBoardProps {
   } | null;
   onSquareKicked: (key: string) => void;
   onMolluskComplete: () => void;
+  peashooterEffect: {
+    eventId: string;
+    target: Square;
+    removedPiece: Piece;
+  } | null;
+  onPeashooterHit: (key: string) => void;
+  onPeashooterComplete: () => void;
+  greatWallEffect: {
+    eventId: string;
+    actorColor: PieceColor;
+    wallRows: number[];
+  } | null;
+  onGreatWallComplete: () => void;
   hiddenSquares: Set<string>;
   scorchedSquares: Set<string>;
   isShakingHoard: boolean;
+}
+
+function squareToPercent(sq: Square, orientation: PieceColor) {
+  const vRow = orientation === 'w' ? sq.row : 7 - sq.row;
+  const vCol = orientation === 'w' ? sq.col : 7 - sq.col;
+  return {
+    x: vCol * 12.5 + 6.25,
+    y: vRow * 12.5 + 6.25,
+  };
 }
 
 export function ChessBoard({
@@ -45,12 +79,23 @@ export function ChessBoard({
   displayBoard,
   orientation,
   canInteract,
+  myPeterOne,
+  peashooterTargeting,
+  onPeashooterPick,
+  bestMove,
+  opponentSelectedSquare,
+  onSelectedChange,
   onMove,
   genghisEffect,
   onGenghisComplete,
   molluskEffect,
   onSquareKicked,
   onMolluskComplete,
+  peashooterEffect,
+  onPeashooterHit,
+  onPeashooterComplete,
+  greatWallEffect,
+  onGreatWallComplete,
   hiddenSquares,
   scorchedSquares,
   isShakingHoard,
@@ -60,10 +105,26 @@ export function ChessBoard({
   const [dragOver, setDragOver] = useState<Square | null>(null);
   const [pendingPromo, setPendingPromo] = useState<{ from: Square; to: Square } | null>(null);
 
+  const isOverlayBusy = Boolean(genghisEffect || molluskEffect || peashooterEffect || greatWallEffect);
+
+  // Inform server whenever selection changes so host's Cheater Mode can spy live
+  useEffect(() => {
+    onSelectedChange(selected);
+  }, [selected, onSelectedChange]);
+
+  // Clear local selection when entering Peashooter targeting or losing turn
+  useEffect(() => {
+    if (peashooterTargeting || !canInteract) {
+      setSelected(null);
+      setDragFrom(null);
+      setDragOver(null);
+    }
+  }, [peashooterTargeting, canInteract]);
+
   const legalTargets = useMemo(() => {
-    if (!selected || !canInteract) return [];
+    if (!selected || !canInteract || peashooterTargeting) return [];
     return getLegalMovesForSquare(game, selected);
-  }, [game, selected, canInteract]);
+  }, [game, selected, canInteract, peashooterTargeting]);
 
   const legalSet = useMemo(() => {
     const s = new Set<string>();
@@ -80,6 +141,15 @@ export function ChessBoard({
     [orientation]
   );
 
+  const isPeashooterTargetable = (piece: Piece | null) =>
+    Boolean(
+      peashooterTargeting &&
+        piece &&
+        piece.color !== orientation &&
+        piece.type !== 'k' &&
+        piece.type !== 'q'
+    );
+
   const executeMove = (from: Square, to: Square) => {
     if (isPromotionMove(game, from, to)) {
       setPendingPromo({ from, to });
@@ -91,8 +161,17 @@ export function ChessBoard({
   };
 
   const handleSquareClick = (row: number, col: number) => {
-    if (!canInteract || pendingPromo || genghisEffect || molluskEffect) return;
+    if (isOverlayBusy || pendingPromo) return;
     const clickedPiece = displayBoard[row][col];
+
+    if (peashooterTargeting) {
+      if (isPeashooterTargetable(clickedPiece)) {
+        onPeashooterPick({ row, col });
+      }
+      return;
+    }
+
+    if (!canInteract) return;
 
     if (selected) {
       if (selected.row === row && selected.col === col) {
@@ -117,7 +196,7 @@ export function ChessBoard({
   };
 
   const handleDragStart = (row: number, col: number, e: React.DragEvent) => {
-    if (!canInteract || pendingPromo || genghisEffect || molluskEffect) {
+    if (!canInteract || pendingPromo || isOverlayBusy || peashooterTargeting) {
       e.preventDefault();
       return;
     }
@@ -145,6 +224,28 @@ export function ChessBoard({
 
   const isLight = (row: number, col: number) => (row + col) % 2 === 0;
 
+  // Arrow coordinates for host-only Cheater Mode best move
+  const bestMoveArrow = useMemo(() => {
+    if (!bestMove || peashooterTargeting) return null;
+    const from = squareToPercent(bestMove.from, orientation);
+    const to = squareToPercent(bestMove.to, orientation);
+    const dx = to.x - from.x;
+    const dy = to.y - from.y;
+    const len = Math.hypot(dx, dy) || 1;
+    const ux = dx / len;
+    const uy = dy / len;
+    // Shorten tip slightly so arrowhead sits cleanly centered on target square
+    const endX = to.x - ux * 2.2;
+    const endY = to.y - uy * 2.2;
+    return { x1: from.x, y1: from.y, x2: endX, y2: endY };
+  }, [bestMove, orientation, peashooterTargeting]);
+
+  const lastHistoryMove = game.history.length > 0 ? game.history[game.history.length - 1] : null;
+  const brilliantDestKey =
+    lastHistoryMove && lastHistoryMove.brilliant && !lastHistoryMove.special
+      ? `${lastHistoryMove.to.row}-${lastHistoryMove.to.col}`
+      : null;
+
   return (
     <div
       className={`relative w-full max-w-[600px] select-none ${
@@ -171,6 +272,16 @@ export function ChessBoard({
                 const isDragTarget = dragOver?.row === row && dragOver?.col === col;
                 const isHidden = hiddenSquares.has(key);
                 const isScorched = scorchedSquares.has(key);
+                const isPeaTarget = isPeashooterTargetable(piece);
+                const isOppSpy =
+                  opponentSelectedSquare?.row === row && opponentSelectedSquare?.col === col;
+                const isBrilliantDest = brilliantDestKey === key;
+
+                // Owner-only Peter I decoy / real king tags
+                const isRealKingPawn =
+                  Boolean(myPeterOne && piece && myPeterOne.realKingPawnId === piece.id);
+                const isFakeKing =
+                  Boolean(myPeterOne && piece && myPeterOne.fakeKingId === piece.id);
 
                 let bg = light ? '#EDE0CC' : '#7D5E44';
                 if (isLastFrom || isLastTo) {
@@ -178,6 +289,9 @@ export function ChessBoard({
                 }
                 if (isSelected) {
                   bg = light ? '#D9C074' : '#9B803C';
+                }
+                if (isBrilliantDest) {
+                  bg = light ? '#7DD3FC' : '#0284C7';
                 }
 
                 return (
@@ -196,7 +310,7 @@ export function ChessBoard({
                     aria-label={`${FILES[col]}${8 - row}`}
                     className={`relative flex h-full w-full items-center justify-center focus:outline-none focus-visible:z-10 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#E3B25A] ${
                       isDragTarget ? 'ring-2 ring-inset ring-amber-300' : ''
-                    }`}
+                    } ${isPeaTarget ? 'cursor-crosshair' : ''}`}
                     style={{ backgroundColor: bg }}
                   >
                     {/* Check danger halo */}
@@ -210,7 +324,7 @@ export function ChessBoard({
                       />
                     )}
 
-                    {/* Scorched burn decal after Old God lasers */}
+                    {/* Scorched burn decal after lasers */}
                     {isScorched && (
                       <div
                         className="pointer-events-none absolute inset-0"
@@ -219,6 +333,55 @@ export function ChessBoard({
                             'radial-gradient(circle, rgba(15,8,6,0.86) 0%, rgba(45,14,10,0.55) 48%, rgba(0,0,0,0) 78%)',
                         }}
                       />
+                    )}
+
+                    {/* Peashooter targetable highlight */}
+                    {isPeaTarget && (
+                      <div className="pointer-events-none absolute inset-[3%] z-20 rounded-md border-2 border-lime-400 bg-lime-400/20 shadow-[inset_0_0_12px_rgba(132,204,22,0.55)]">
+                        <Crosshair className="absolute right-0.5 top-0.5 h-3.5 w-3.5 text-lime-200 drop-shadow" />
+                      </div>
+                    )}
+
+                    {/* Cheater Mode opponent spy ring */}
+                    {isOppSpy && (
+                      <div className="pointer-events-none absolute inset-[4%] z-20 animate-pulse rounded-md border-2 border-dashed border-fuchsia-400 bg-fuchsia-500/20 shadow-[0_0_14px_rgba(232,121,249,0.65)]">
+                        <Eye className="absolute left-0.5 top-0.5 h-3.5 w-3.5 text-fuchsia-200 drop-shadow" />
+                      </div>
+                    )}
+
+                    {/* Peter I owner-only Real King Pawn indicator */}
+                    {isRealKingPawn && !isHidden && (
+                      <div
+                        className="pointer-events-none absolute inset-[4%] z-20 rounded-md ring-2 ring-amber-300/90 shadow-[0_0_12px_rgba(251,191,36,0.75)]"
+                        title="Настоящий король"
+                      >
+                        <span className="absolute -right-0.5 -top-0.5 flex h-4 w-4 items-center justify-center rounded-full border border-amber-900 bg-amber-300 text-amber-950 shadow">
+                          <Crown className="h-2.5 w-2.5" />
+                        </span>
+                      </div>
+                    )}
+
+                    {/* Peter I owner-only Fake King decoy indicator */}
+                    {isFakeKing && !isHidden && (
+                      <div
+                        className="pointer-events-none absolute inset-[6%] z-20 rounded-md border border-dashed border-white/60"
+                        title="Обманка"
+                      >
+                        <span className="absolute bottom-0 left-1/2 -translate-x-1/2 rounded bg-black/75 px-1 text-[8px] font-bold leading-tight text-amber-100 uppercase">
+                          фейк
+                        </span>
+                      </div>
+                    )}
+
+                    {/* Brilliant Move (!!) cyan diamond badge */}
+                    {isBrilliantDest && (
+                      <span
+                        className="pointer-events-none absolute right-0.5 top-0.5 z-30 flex items-center gap-0.5 rounded-full border border-cyan-100 bg-cyan-500 px-1 py-0.5 text-[9px] font-black leading-none text-white shadow-[0_2px_10px_rgba(6,182,212,0.85)]"
+                        title="Бриллиантовый ход!!"
+                      >
+                        <Gem className="h-2.5 w-2.5" />
+                        !!
+                      </span>
                     )}
 
                     {/* Rank label along left edge */}
@@ -244,16 +407,24 @@ export function ChessBoard({
                     {/* Piece */}
                     {piece && !isHidden && (
                       <div
-                        draggable={canInteract && piece.color === orientation && game.turn === orientation && !genghisEffect}
+                        draggable={
+                          canInteract &&
+                          !peashooterTargeting &&
+                          !isOverlayBusy &&
+                          piece.color === orientation &&
+                          game.turn === orientation
+                        }
                         onDragStart={(e) => handleDragStart(row, col, e)}
                         onDragEnd={() => {
                           setDragFrom(null);
                           setDragOver(null);
                         }}
                         className={`relative z-10 h-[84%] w-[84%] transition-transform duration-150 ${
-                          canInteract && piece.color === orientation && game.turn === orientation
-                            ? 'cursor-grab active:cursor-grabbing hover:scale-[1.06]'
-                            : 'cursor-default'
+                          isPeaTarget
+                            ? 'cursor-crosshair hover:scale-[1.08]'
+                            : canInteract && piece.color === orientation && game.turn === orientation
+                              ? 'cursor-grab active:cursor-grabbing hover:scale-[1.06]'
+                              : 'cursor-default'
                         }`}
                       >
                         <ChessPieceIcon type={piece.type} color={piece.color} />
@@ -272,6 +443,45 @@ export function ChessBoard({
               })
             )}
           </div>
+
+          {/* Host-only Cheater Mode Best Move Arrow */}
+          {bestMoveArrow && (
+            <svg
+              viewBox="0 0 100 100"
+              className="pointer-events-none absolute inset-0 z-20 h-full w-full overflow-visible"
+              aria-hidden="true"
+            >
+              <defs>
+                <marker
+                  id="cheat-arrow-head"
+                  markerWidth="4.5"
+                  markerHeight="4.5"
+                  refX="2.5"
+                  refY="2.25"
+                  orient="auto"
+                >
+                  <polygon points="0 0, 4.5 2.25, 0 4.5" fill="#10b981" />
+                </marker>
+              </defs>
+              <line
+                x1={bestMoveArrow.x1}
+                y1={bestMoveArrow.y1}
+                x2={bestMoveArrow.x2}
+                y2={bestMoveArrow.y2}
+                stroke="rgba(16,185,129,0.88)"
+                strokeWidth="2.1"
+                strokeLinecap="round"
+                markerEnd="url(#cheat-arrow-head)"
+              />
+              <circle
+                cx={bestMoveArrow.x1}
+                cy={bestMoveArrow.y1}
+                r="2.2"
+                fill="#10b981"
+                opacity="0.85"
+              />
+            </svg>
+          )}
 
           {/* Genghis Khan Cavalry Stampede Overlay */}
           {genghisEffect && (
@@ -292,6 +502,29 @@ export function ChessBoard({
               orientation={orientation}
               onSquareKicked={onSquareKicked}
               onComplete={onMolluskComplete}
+            />
+          )}
+
+          {/* Peashooter Debut Overlay (on RIGHT edge of board) */}
+          {peashooterEffect && (
+            <PeashooterOverlay
+              key={peashooterEffect.eventId}
+              target={peashooterEffect.target}
+              orientation={orientation}
+              removedPiece={peashooterEffect.removedPiece}
+              onTargetHit={onPeashooterHit}
+              onComplete={onPeashooterComplete}
+            />
+          )}
+
+          {/* Great Wall of China Debut Overlay */}
+          {greatWallEffect && (
+            <GreatWallOverlay
+              key={greatWallEffect.eventId}
+              actorColor={greatWallEffect.actorColor}
+              wallRows={greatWallEffect.wallRows}
+              orientation={orientation}
+              onComplete={onGreatWallComplete}
             />
           )}
 

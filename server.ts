@@ -6,11 +6,16 @@ import fs from 'fs';
 import { Server } from 'socket.io';
 import {
   applyChatGptLaserGambit,
+  applyDiamondGambit,
   applyGenghisKhanGambit,
+  applyGreatWallGambit,
   applyMolluskGambit,
   applyMove,
   applyOldGodGambit,
+  applyPeashooterGambit,
+  applyPeterOneGambit,
   createInitialGameState,
+  findBestMove,
   isTerribleBlunder,
   oppositeColor,
   pickBotMove,
@@ -42,12 +47,22 @@ interface ChatMessage {
   timestamp: number;
 }
 
+interface BestMoveHint {
+  from: Square;
+  to: Square;
+  promotion?: PieceType;
+  notation: string;
+}
+
 interface RoomStatePayload {
   code: string;
   myColor: PieceColor;
   isHost: boolean;
   isBotGame: boolean;
   hostColor: PieceColor;
+  cheatActive: boolean;
+  bestMove: BestMoveHint | null;
+  opponentSelectedSquare: Square | null;
   players: {
     w: { name: string; connected: boolean; isBot?: boolean } | null;
     b: { name: string; connected: boolean; isBot?: boolean } | null;
@@ -63,6 +78,8 @@ interface Room {
   hostColor: PieceColor;
   hostSessionId: string;
   isBotGame: boolean;
+  cheatActive: boolean;
+  opponentSelectedSquare: Square | null;
   botTimer: ReturnType<typeof setTimeout> | null;
   botChatTimer: ReturnType<typeof setTimeout> | null;
   players: {
@@ -164,14 +181,34 @@ function clearBotTimers(room: Room) {
 }
 
 function buildPayloadForSlot(room: Room, color: PieceColor, isHost: boolean): RoomStatePayload {
+  // Redact opponent's secret Peter I king so they never see which pawn is the real king!
+  const redactedGame: GameState = {
+    ...room.game,
+    peterOne: {
+      w: color === 'w' ? room.game.peterOne.w : null,
+      b: color === 'b' ? room.game.peterOne.b : null,
+    },
+  };
+
+  const showCheat = isHost && room.cheatActive;
+  const bestMove =
+    showCheat &&
+    (room.game.status === 'playing' || room.game.status === 'check') &&
+    room.game.turn === color
+      ? findBestMove(room.game, color)
+      : null;
+
   return {
     code: room.code,
     myColor: color,
     isHost,
     isBotGame: room.isBotGame,
     hostColor: room.hostColor,
+    cheatActive: showCheat,
+    bestMove,
+    opponentSelectedSquare: showCheat ? room.opponentSelectedSquare : null,
     players: publicPlayers(room),
-    game: room.game,
+    game: redactedGame,
     messages: room.messages,
     rematchOfferedBy: room.rematchOfferedBy,
   };
@@ -224,6 +261,13 @@ async function startServer() {
     }
   }
 
+  function emitToHost(room: Room, event: string, data: unknown) {
+    const hostSlot = room.players[room.hostColor];
+    if (hostSlot && hostSlot.connected && !hostSlot.isBot) {
+      io.to(hostSlot.socketId).emit(event, data);
+    }
+  }
+
   function scheduleBotMove(room: Room, delayMs = 640) {
     if (!room.isBotGame) return;
     if (room.botTimer) {
@@ -234,20 +278,40 @@ async function startServer() {
     if (room.game.status !== 'playing' && room.game.status !== 'check') return;
     if (room.game.turn !== botColor) return;
 
+    // If Cheater Mode is active, preview the exact piece ChatGPT is about to move!
+    const plannedMove = pickBotMove(room.game, botColor);
+    if (room.cheatActive && plannedMove) {
+      room.opponentSelectedSquare = plannedMove.from;
+      emitToHost(room, 'cheat:opponent_piece', plannedMove.from);
+    }
+    const actualDelay = room.cheatActive ? Math.max(delayMs, 1150) : delayMs;
+
     room.botTimer = setTimeout(() => {
       room.botTimer = null;
       if (!rooms.has(room.code)) return;
       if (room.game.status !== 'playing' && room.game.status !== 'check') return;
       if (room.game.turn !== botColor) return;
 
-      const move = pickBotMove(room.game, botColor);
+      const move = plannedMove ?? pickBotMove(room.game, botColor);
       if (!move) return;
       const next = applyMove(room.game, move.from, move.to, move.promotion ?? 'q');
-      if (!next) return;
-      room.game = next;
+      if (!next) {
+        const fallback = pickBotMove(room.game, botColor);
+        if (!fallback) return;
+        const nextFb = applyMove(room.game, fallback.from, fallback.to, fallback.promotion ?? 'q');
+        if (!nextFb) return;
+        room.game = nextFb;
+      } else {
+        room.game = next;
+      }
+      room.opponentSelectedSquare = null;
+      if (room.game.lastFakeKingCapture) {
+        const sysMsg = addSystemMessage(room, 'Обманка! ChatGPT съел ненастоящего короля Петра I!');
+        io.to(room.code).emit('chat:message', sysMsg);
+      }
       room.lastActivity = Date.now();
       emitRoomUpdate(room);
-    }, delayMs);
+    }, actualDelay);
   }
 
   function findSlotBySocket(socketId: string): { room: Room; slot: PlayerSlot } | null {
@@ -286,6 +350,8 @@ async function startServer() {
           hostColor,
           hostSessionId: sessionId,
           isBotGame: false,
+          cheatActive: false,
+          opponentSelectedSquare: null,
           botTimer: null,
           botChatTimer: null,
           players: {
@@ -344,6 +410,8 @@ async function startServer() {
           hostColor,
           hostSessionId: sessionId,
           isBotGame: true,
+          cheatActive: false,
+          opponentSelectedSquare: null,
           botTimer: null,
           botChatTimer: null,
           players: {
@@ -533,7 +601,18 @@ async function startServer() {
 
         room.game = nextGame;
         room.rematchOfferedBy = null;
+        if (player.sessionId !== room.hostSessionId) {
+          room.opponentSelectedSquare = null;
+        }
         room.lastActivity = Date.now();
+
+        if (nextGame.lastFakeKingCapture) {
+          const sysMsg = addSystemMessage(
+            room,
+            'Обманка! Это был ненастоящий король Петра I — игра продолжается!'
+          );
+          io.to(code).emit('chat:message', sysMsg);
+        }
 
         // Check for absurd blunder against ChatGPT!
         if (
@@ -568,11 +647,50 @@ async function startServer() {
       }
     );
 
-    // STRICTLY HOST-ONLY special moves — opponent gets rejected silently if they try to spoof
+    // Silent opponent piece selection spy -> forwarded ONLY to host when Cheater Mode is active!
+    socket.on(
+      'game:select_piece',
+      (payload: { code?: string; sessionId?: string; square?: Square | null }) => {
+        const code = typeof payload?.code === 'string' ? payload.code.toUpperCase().trim() : '';
+        const room = rooms.get(code);
+        if (!room || room.isBotGame) return;
+        const player =
+          room.players.w?.sessionId === payload.sessionId
+            ? room.players.w
+            : room.players.b?.sessionId === payload.sessionId
+              ? room.players.b
+              : null;
+        if (!player || player.sessionId === room.hostSessionId) return;
+
+        room.opponentSelectedSquare = payload.square ?? null;
+        if (room.cheatActive) {
+          emitToHost(room, 'cheat:opponent_piece', room.opponentSelectedSquare);
+        }
+      }
+    );
+
+    // Special debuts:
+    // - Shared for BOTH players: genghis, mollusk, peter_one, diamond, peashooter, great_wall
+    // - ChatGPT-only: old_god
+    // - Strictly HOST-only: cheater
     socket.on(
       'game:special',
       (
-        payload: { code?: string; hostToken?: string; effect?: 'genghis' | 'old_god' | 'mollusk' },
+        payload: {
+          code?: string;
+          sessionId?: string;
+          hostToken?: string;
+          target?: Square;
+          effect?:
+            | 'genghis'
+            | 'old_god'
+            | 'mollusk'
+            | 'peter_one'
+            | 'diamond'
+            | 'peashooter'
+            | 'great_wall'
+            | 'cheater';
+        },
         ack?: (res: { ok: boolean; error?: string }) => void
       ) => {
         const code = typeof payload?.code === 'string' ? payload.code.toUpperCase().trim() : '';
@@ -582,9 +700,33 @@ async function startServer() {
           return;
         }
 
-        // Strict server-side authorization check
-        if (typeof payload?.hostToken !== 'string' || payload.hostToken !== room.hostToken) {
-          ack?.({ ok: false, error: 'Недостаточно прав.' });
+        const player =
+          room.players.w?.sessionId === payload.sessionId
+            ? room.players.w
+            : room.players.b?.sessionId === payload.sessionId
+              ? room.players.b
+              : null;
+        const isHostVerified =
+          typeof payload?.hostToken === 'string' && payload.hostToken === room.hostToken;
+
+        if (!player && !isHostVerified) {
+          ack?.({ ok: false, error: 'Вы не участвуете в этой партии.' });
+          return;
+        }
+
+        const actorColor: PieceColor = player ? player.color : room.hostColor;
+        const actorName = player ? player.name : 'Создатель';
+
+        // Host-only Cheater debut toggle (can be toggled anytime during active play)
+        if (payload.effect === 'cheater') {
+          if (!isHostVerified) {
+            ack?.({ ok: false, error: 'Недостаточно прав.' });
+            return;
+          }
+          room.cheatActive = !room.cheatActive;
+          room.lastActivity = Date.now();
+          emitRoomUpdate(room);
+          ack?.({ ok: true });
           return;
         }
 
@@ -597,19 +739,55 @@ async function startServer() {
         const eventId = crypto.randomUUID();
         const botColor = oppositeColor(room.hostColor);
 
+        // Old God debut is now ONLY allowed when playing against ChatGPT!
+        if (payload.effect === 'old_god') {
+          if (!room.isBotGame) {
+            ack?.({ ok: false, error: 'Дебют старого бога доступен только против ChatGPT.' });
+            return;
+          }
+          if (!isHostVerified) {
+            ack?.({ ok: false, error: 'Недостаточно прав.' });
+            return;
+          }
+          clearBotTimers(room);
+          const { nextState, destroyed } = applyOldGodGambit(room.game, actorColor);
+          room.game = nextState;
+          room.rematchOfferedBy = null;
+
+          const sysMsg = addSystemMessage(room, 'Старый бог здесь. Партия окончена.');
+          io.to(code).emit('effect:trigger', {
+            eventId,
+            effect: 'old_god',
+            actorColor,
+            destroyed: destroyed as DestroyedSnapshot[],
+            nextGame: nextState,
+          });
+          io.to(code).emit('chat:message', sysMsg);
+
+          const botMsg = addBotMessage(room, botColor, 'Это че нахуй ты ахуел фраер??');
+          io.to(code).emit('chat:message', botMsg);
+
+          emitRoomUpdate(room);
+          ack?.({ ok: true });
+          return;
+        }
+
         if (payload.effect === 'genghis') {
-          const { nextState, transformed } = applyGenghisKhanGambit(room.game, room.hostColor);
+          const { nextState, transformed } = applyGenghisKhanGambit(room.game, actorColor);
           if (transformed.length === 0) {
             ack?.({ ok: false, error: 'Не осталось фигур для замены.' });
             return;
           }
+          if (!nextState.usedDebuts[actorColor].includes('genghis')) {
+            nextState.usedDebuts[actorColor].push('genghis');
+          }
           room.game = nextState;
 
-          const sysMsg = addSystemMessage(room, 'На доску ворвалась конница Чингисхана!');
+          const sysMsg = addSystemMessage(room, `${actorName}: на доску ворвалась конница Чингисхана!`);
           io.to(code).emit('effect:trigger', {
             eventId,
             effect: 'genghis',
-            actorColor: room.hostColor,
+            actorColor,
             transformed: transformed as TransformationSnapshot[],
             nextGame: nextState,
           });
@@ -628,43 +806,20 @@ async function startServer() {
           return;
         }
 
-        if (payload.effect === 'old_god') {
-          clearBotTimers(room);
-          const { nextState, destroyed } = applyOldGodGambit(room.game, room.hostColor);
-          room.game = nextState;
-          room.rematchOfferedBy = null;
-
-          const sysMsg = addSystemMessage(room, 'Старый бог здесь. Партия окончена.');
-          io.to(code).emit('effect:trigger', {
-            eventId,
-            effect: 'old_god',
-            actorColor: room.hostColor,
-            destroyed: destroyed as DestroyedSnapshot[],
-            nextGame: nextState,
-          });
-          io.to(code).emit('chat:message', sysMsg);
-
-          if (room.isBotGame) {
-            const botMsg = addBotMessage(room, botColor, 'Это че нахуй ты ахуел фраер??');
-            io.to(code).emit('chat:message', botMsg);
-          }
-
-          emitRoomUpdate(room);
-          ack?.({ ok: true });
-          return;
-        }
-
         if (payload.effect === 'mollusk') {
           clearBotTimers(room);
-          const { nextState, destroyed } = applyMolluskGambit(room.game, room.hostColor);
+          const { nextState, destroyed } = applyMolluskGambit(room.game, actorColor);
+          if (!nextState.usedDebuts[actorColor].includes('mollusk')) {
+            nextState.usedDebuts[actorColor].push('mollusk');
+          }
           room.game = nextState;
           room.rematchOfferedBy = null;
 
-          const sysMsg = addSystemMessage(room, 'На доске появился малюск!');
+          const sysMsg = addSystemMessage(room, `${actorName}: на доске появился малюск!`);
           io.to(code).emit('effect:trigger', {
             eventId,
             effect: 'mollusk',
-            actorColor: room.hostColor,
+            actorColor,
             destroyed: destroyed as DestroyedSnapshot[],
             nextGame: nextState,
           });
@@ -679,6 +834,119 @@ async function startServer() {
             }, 4600);
           }
 
+          emitRoomUpdate(room);
+          ack?.({ ok: true });
+          return;
+        }
+
+        if (payload.effect === 'peter_one') {
+          if (room.game.usedDebuts[actorColor].includes('peter_one')) {
+            ack?.({ ok: false, error: 'Дебют Петра 1 уже использован.' });
+            return;
+          }
+          const result = applyPeterOneGambit(room.game, actorColor);
+          if (!result) {
+            ack?.({ ok: false, error: 'Нужна хотя бы одна своя пешка!' });
+            return;
+          }
+          room.game = result.nextState;
+
+          const sysMsg = addSystemMessage(
+            room,
+            `${actorName} применил «Дебют Петра 1»! Кто же настоящий король?..`
+          );
+          io.to(code).emit('effect:trigger', {
+            eventId,
+            effect: 'peter_one',
+            actorColor,
+            nextGame: {
+              ...result.nextState,
+              peterOne: { w: null, b: null },
+            },
+          });
+          io.to(code).emit('chat:message', sysMsg);
+          emitRoomUpdate(room);
+          ack?.({ ok: true });
+          return;
+        }
+
+        if (payload.effect === 'diamond') {
+          if (room.game.diamondActive[actorColor]) {
+            ack?.({ ok: false, error: 'Бриллиантовый гамбит уже активен.' });
+            return;
+          }
+          room.game = applyDiamondGambit(room.game, actorColor);
+
+          const sysMsg = addSystemMessage(
+            room,
+            `${actorName} включил «Бриллиантовый гамбит» — теперь каждый его ход бриллиантовый!!`
+          );
+          io.to(code).emit('effect:trigger', {
+            eventId,
+            effect: 'diamond',
+            actorColor,
+            nextGame: room.game,
+          });
+          io.to(code).emit('chat:message', sysMsg);
+          emitRoomUpdate(room);
+          ack?.({ ok: true });
+          return;
+        }
+
+        if (payload.effect === 'peashooter') {
+          if (room.game.usedDebuts[actorColor].includes('peashooter')) {
+            ack?.({ ok: false, error: 'Горохострел уже стрелял в этой партии.' });
+            return;
+          }
+          if (!payload.target) {
+            ack?.({ ok: false, error: 'Выберите фигуру соперника.' });
+            return;
+          }
+          const result = applyPeashooterGambit(room.game, actorColor, payload.target);
+          if (!result) {
+            ack?.({ ok: false, error: 'Нельзя выстрелить в эту клетку (не король и не ферзь).' });
+            return;
+          }
+          room.game = result.nextState;
+
+          const sysMsg = addSystemMessage(room, `${actorName}: Дебют горохострела! Бах!`);
+          io.to(code).emit('effect:trigger', {
+            eventId,
+            effect: 'peashooter',
+            actorColor,
+            target: payload.target,
+            removedPiece: result.removedPiece,
+            nextGame: {
+              ...result.nextState,
+              peterOne: { w: null, b: null },
+            },
+          });
+          io.to(code).emit('chat:message', sysMsg);
+          emitRoomUpdate(room);
+          ack?.({ ok: true });
+          return;
+        }
+
+        if (payload.effect === 'great_wall') {
+          if (room.game.usedDebuts[actorColor].includes('great_wall')) {
+            ack?.({ ok: false, error: 'Китайская стена уже построена.' });
+            return;
+          }
+          const result = applyGreatWallGambit(room.game, actorColor);
+          room.game = result.nextState;
+
+          const sysMsg = addSystemMessage(room, `${actorName} возвёл «Китайскую стену»!`);
+          io.to(code).emit('effect:trigger', {
+            eventId,
+            effect: 'great_wall',
+            actorColor,
+            wallRows: result.wallRows,
+            nextGame: result.nextState,
+          });
+          io.to(code).emit('chat:message', sysMsg);
+          if (room.isBotGame && room.game.turn === botColor) {
+            scheduleBotMove(room, 1900);
+          }
           emitRoomUpdate(room);
           ack?.({ ok: true });
           return;
@@ -742,6 +1010,7 @@ async function startServer() {
         room.players.b = oldW ? { ...oldW, color: 'b' } : null;
         room.hostColor = oppositeColor(room.hostColor);
         room.game = createInitialGameState();
+        room.opponentSelectedSquare = null;
         room.rematchOfferedBy = null;
         room.lastActivity = Date.now();
 

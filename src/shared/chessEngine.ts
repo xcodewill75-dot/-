@@ -20,8 +20,31 @@ export interface MoveRecord {
   captured?: PieceType;
   promotion?: PieceType;
   notation: string;
-  special?: 'genghis' | 'old_god' | 'mollusk' | 'chatgpt_laser';
+  special?:
+    | 'genghis'
+    | 'old_god'
+    | 'mollusk'
+    | 'peter_one'
+    | 'diamond'
+    | 'peashooter'
+    | 'great_wall'
+    | 'chatgpt_laser';
+  brilliant?: boolean;
   timestamp: number;
+}
+
+export type DebutId =
+  | 'genghis'
+  | 'old_god'
+  | 'mollusk'
+  | 'peter_one'
+  | 'diamond'
+  | 'peashooter'
+  | 'great_wall';
+
+export interface PeterOneState {
+  realKingPawnId: string;
+  fakeKingId: string | null;
 }
 
 export interface CastlingRights {
@@ -62,6 +85,23 @@ export interface GameState {
   genghisUsed: boolean;
   oldGodUsed: boolean;
   molluskUsed: boolean;
+  usedDebuts: {
+    w: DebutId[];
+    b: DebutId[];
+  };
+  diamondActive: {
+    w: boolean;
+    b: boolean;
+  };
+  brilliantCount: {
+    w: number;
+    b: number;
+  };
+  peterOne: {
+    w: PeterOneState | null;
+    b: PeterOneState | null;
+  };
+  lastFakeKingCapture: number | null;
 }
 
 export interface TransformationSnapshot {
@@ -121,6 +161,11 @@ export function createInitialGameState(): GameState {
     genghisUsed: false,
     oldGodUsed: false,
     molluskUsed: false,
+    usedDebuts: { w: [], b: [] },
+    diamondActive: { w: false, b: false },
+    brilliantCount: { w: 0, b: 0 },
+    peterOne: { w: null, b: null },
+    lastFakeKingCapture: null,
   };
 }
 
@@ -471,6 +516,7 @@ export function applyMove(
   const nextBoard = cloneBoard(state.board);
   const movingPiece = nextBoard[from.row][from.col]!;
   let capturedType: PieceType | undefined;
+  let capturedId: string | undefined;
 
   const isEnPassant =
     movingPiece.type === 'p' &&
@@ -481,9 +527,11 @@ export function applyMove(
 
   if (isEnPassant) {
     capturedType = 'p';
+    capturedId = nextBoard[from.row][to.col]?.id;
     nextBoard[from.row][to.col] = null;
   } else if (nextBoard[to.row][to.col]) {
     capturedType = nextBoard[to.row][to.col]!.type;
+    capturedId = nextBoard[to.row][to.col]!.id;
   }
 
   let appliedPromo: PieceType | undefined;
@@ -555,6 +603,30 @@ export function applyMove(
   const nextHalfMove = movingPiece.type === 'p' || capturedType ? 0 : state.halfMoveClock + 1;
   const nextFullMove = state.turn === 'b' ? state.fullMoveNumber + 1 : state.fullMoveNumber;
 
+  const enemy = oppositeColor(movingPiece.color);
+  const nextPeterOne = {
+    w: state.peterOne.w ? { ...state.peterOne.w } : null,
+    b: state.peterOne.b ? { ...state.peterOne.b } : null,
+  };
+  let nextLastFakeCapture: number | null = null;
+  let realKingCaptured = false;
+
+  const enemyPeter = nextPeterOne[enemy];
+  if (enemyPeter && capturedId) {
+    if (capturedId === enemyPeter.fakeKingId) {
+      enemyPeter.fakeKingId = null;
+      nextLastFakeCapture = Date.now();
+    } else if (capturedId === enemyPeter.realKingPawnId) {
+      realKingCaptured = true;
+    }
+  }
+
+  const isBrilliant = Boolean(state.diamondActive[movingPiece.color]);
+  const nextBrilliantCount = {
+    w: state.brilliantCount.w + (isBrilliant && movingPiece.color === 'w' ? 1 : 0),
+    b: state.brilliantCount.b + (isBrilliant && movingPiece.color === 'b' ? 1 : 0),
+  };
+
   const tempState: GameState = {
     board: nextBoard,
     turn: nextTurn,
@@ -572,6 +644,11 @@ export function applyMove(
     genghisUsed: state.genghisUsed,
     oldGodUsed: state.oldGodUsed,
     molluskUsed: state.molluskUsed,
+    usedDebuts: { w: [...state.usedDebuts.w], b: [...state.usedDebuts.b] },
+    diamondActive: { ...state.diamondActive },
+    brilliantCount: nextBrilliantCount,
+    peterOne: nextPeterOne,
+    lastFakeKingCapture: nextLastFakeCapture,
   };
 
   const enemyInCheck = isKingInCheck(nextBoard, nextTurn);
@@ -582,7 +659,11 @@ export function applyMove(
   let winReason: string | null = null;
   let inCheckColor: PieceColor | null = null;
 
-  if (enemyInCheck) {
+  if (realKingCaptured) {
+    status = 'checkmate';
+    winner = movingPiece.color;
+    winReason = 'Настоящий король Петра I повержен!';
+  } else if (enemyInCheck) {
     inCheckColor = nextTurn;
     if (!enemyHasMoves) {
       status = 'checkmate';
@@ -626,7 +707,8 @@ export function applyMove(
         color: movingPiece.color,
         captured: capturedType,
         promotion: appliedPromo,
-        notation,
+        notation: isBrilliant ? `${notation}!!` : notation,
+        brilliant: isBrilliant || undefined,
         timestamp: Date.now(),
       },
     ],
@@ -1162,4 +1244,429 @@ export function applyMolluskGambit(
     destroyed,
   };
 }
+
+/**
+ * Peter I Gambit: player's current King becomes a fake decoy, and a random pawn of theirs
+ * secretly becomes the REAL King (only visible to the activating player!).
+ */
+export function applyPeterOneGambit(
+  state: GameState,
+  color: PieceColor
+): { nextState: GameState; realKingPawnSquare: Square } | null {
+  const pawns: { sq: Square; piece: Piece }[] = [];
+  let kingPiece: Piece | null = null;
+
+  for (let r = 0; r < 8; r++) {
+    for (let c = 0; c < 8; c++) {
+      const p = state.board[r][c];
+      if (!p || p.color !== color) continue;
+      if (p.type === 'p') pawns.push({ sq: { row: r, col: c }, piece: p });
+      if (p.type === 'k') kingPiece = p;
+    }
+  }
+
+  if (pawns.length === 0 || !kingPiece) return null;
+
+  const chosen = pawns[Math.floor(Math.random() * pawns.length)];
+  const nextUsed = {
+    w: [...state.usedDebuts.w],
+    b: [...state.usedDebuts.b],
+  };
+  if (!nextUsed[color].includes('peter_one')) {
+    nextUsed[color].push('peter_one');
+  }
+
+  return {
+    nextState: {
+      ...state,
+      usedDebuts: nextUsed,
+      peterOne: {
+        ...state.peterOne,
+        [color]: {
+          realKingPawnId: chosen.piece.id,
+          fakeKingId: kingPiece.id,
+        },
+      },
+      history: [
+        ...state.history,
+        {
+          from: { row: 0, col: 0 },
+          to: { row: 0, col: 0 },
+          piece: 'k',
+          color,
+          notation: 'Дебют Петра 1',
+          special: 'peter_one',
+          timestamp: Date.now(),
+        },
+      ],
+    },
+    realKingPawnSquare: chosen.sq,
+  };
+}
+
+/**
+ * Diamond Gambit: from now on EVERY move by `color` is officially a Brilliant move (!!).
+ */
+export function applyDiamondGambit(state: GameState, color: PieceColor): GameState {
+  const nextUsed = {
+    w: [...state.usedDebuts.w],
+    b: [...state.usedDebuts.b],
+  };
+  if (!nextUsed[color].includes('diamond')) {
+    nextUsed[color].push('diamond');
+  }
+
+  // Upgrade the player's most recent normal move immediately too, if any, for instant gratification
+  let bonus = 0;
+  const nextHistory = state.history.map((m, idx) => {
+    const isLastByColor =
+      idx === state.history.length - 1 && m.color === color && !m.special && !m.brilliant;
+    if (isLastByColor) {
+      bonus = 1;
+      return {
+        ...m,
+        brilliant: true,
+        notation: m.notation.endsWith('!!') ? m.notation : `${m.notation}!!`,
+      };
+    }
+    return m;
+  });
+
+  return {
+    ...state,
+    usedDebuts: nextUsed,
+    diamondActive: {
+      ...state.diamondActive,
+      [color]: true,
+    },
+    brilliantCount: {
+      w: state.brilliantCount.w + (color === 'w' ? bonus : 0),
+      b: state.brilliantCount.b + (color === 'b' ? bonus : 0),
+    },
+    history: [
+      ...nextHistory,
+      {
+        from: { row: 0, col: 0 },
+        to: { row: 0, col: 0 },
+        piece: 'p',
+        color,
+        notation: 'Бриллиантовый гамбит',
+        special: 'diamond',
+        brilliant: true,
+        timestamp: Date.now(),
+      },
+    ],
+  };
+}
+
+/**
+ * Peashooter Gambit: eliminates one chosen opponent piece (cannot target King or Queen).
+ */
+export function applyPeashooterGambit(
+  state: GameState,
+  color: PieceColor,
+  target: Square
+): { nextState: GameState; removedPiece: Piece } | null {
+  if (!inBounds(target.row, target.col)) return null;
+  const occupant = state.board[target.row][target.col];
+  if (!occupant) return null;
+  const enemy = oppositeColor(color);
+  if (occupant.color !== enemy) return null;
+  if (occupant.type === 'k' || occupant.type === 'q') return null;
+
+  const nextBoard = cloneBoard(state.board);
+  nextBoard[target.row][target.col] = null;
+
+  const nextCaptured = {
+    w: [...state.captured.w],
+    b: [...state.captured.b],
+  };
+  nextCaptured[enemy].push(occupant.type);
+
+  const nextUsed = {
+    w: [...state.usedDebuts.w],
+    b: [...state.usedDebuts.b],
+  };
+  if (!nextUsed[color].includes('peashooter')) {
+    nextUsed[color].push('peashooter');
+  }
+
+  const nextPeterOne = {
+    w: state.peterOne.w ? { ...state.peterOne.w } : null,
+    b: state.peterOne.b ? { ...state.peterOne.b } : null,
+  };
+  const realKingHit = Boolean(
+    nextPeterOne[enemy] && nextPeterOne[enemy]!.realKingPawnId === occupant.id
+  );
+
+  const tempState: GameState = {
+    ...state,
+    board: nextBoard,
+    captured: nextCaptured,
+    usedDebuts: nextUsed,
+    peterOne: nextPeterOne,
+    history: [
+      ...state.history,
+      {
+        from: target,
+        to: target,
+        piece: occupant.type,
+        color,
+        captured: occupant.type,
+        notation: `Горохострел → ${squareToAlgebraic(target)}`,
+        special: 'peashooter',
+        timestamp: Date.now(),
+      },
+    ],
+  };
+
+  let status: GameStatus = 'playing';
+  let winner: PieceColor | null = null;
+  let winReason: string | null = null;
+  let inCheckColor: PieceColor | null = null;
+
+  if (realKingHit) {
+    status = 'checkmate';
+    winner = color;
+    winReason = 'Горохострел поразил настоящего короля!';
+  } else {
+    const turnInCheck = isKingInCheck(nextBoard, tempState.turn);
+    const other = oppositeColor(tempState.turn);
+    if (turnInCheck) {
+      inCheckColor = tempState.turn;
+      if (!hasAnyLegalMove(tempState, tempState.turn)) {
+        status = 'checkmate';
+        winner = other;
+        winReason = 'Мат';
+      } else {
+        status = 'check';
+      }
+    } else if (isKingInCheck(nextBoard, other)) {
+      inCheckColor = other;
+      status = 'check';
+    }
+  }
+
+  return {
+    nextState: {
+      ...tempState,
+      status,
+      winner,
+      winReason,
+      inCheckColor,
+    },
+    removedPiece: occupant,
+  };
+}
+
+/**
+ * Great Wall of China Debut:
+ * - 1st rank: Queens with King in the middle (col 4)
+ * - 2nd rank: Solid wall of Rooks
+ * - 3rd rank: Horde of Knights
+ */
+export function applyGreatWallGambit(
+  state: GameState,
+  color: PieceColor
+): { nextState: GameState; wallRows: number[] } {
+  const nextBoard = cloneBoard(state.board);
+  const rank1 = color === 'w' ? 7 : 0;
+  const rank2 = color === 'w' ? 6 : 1;
+  const rank3 = color === 'w' ? 5 : 2;
+  const enemy = oppositeColor(color);
+  const stamp = Date.now();
+
+  const canOverwrite = (r: number, c: number) => {
+    const p = nextBoard[r][c];
+    // Never overwrite an enemy King
+    if (p && p.color === enemy && p.type === 'k') return false;
+    return true;
+  };
+
+  // Rank 1: Queens + King centered at col 4
+  for (let c = 0; c < 8; c++) {
+    if (!canOverwrite(rank1, c)) continue;
+    const type: PieceType = c === 4 ? 'k' : 'q';
+    nextBoard[rank1][c] = {
+      type,
+      color,
+      id: `${color}_wall1_${type}_${c}_${stamp}`,
+    };
+  }
+
+  // Rank 2: Solid wall of Rooks
+  for (let c = 0; c < 8; c++) {
+    if (!canOverwrite(rank2, c)) continue;
+    nextBoard[rank2][c] = {
+      type: 'r',
+      color,
+      id: `${color}_wall2_r_${c}_${stamp}`,
+    };
+  }
+
+  // Rank 3: Line of Knights
+  for (let c = 0; c < 8; c++) {
+    if (!canOverwrite(rank3, c)) continue;
+    nextBoard[rank3][c] = {
+      type: 'n',
+      color,
+      id: `${color}_wall3_n_${c}_${stamp}`,
+    };
+  }
+
+  // Ensure activating player has a king if col 4 had been blocked by enemy king
+  if (!findKing(nextBoard, color)) {
+    nextBoard[rank1][3] = { type: 'k', color, id: `${color}_wall1_k_fb_${stamp}` };
+  }
+
+  const nextCastling: CastlingRights = { ...state.castling };
+  if (color === 'w') {
+    nextCastling.wK = false;
+    nextCastling.wQ = false;
+  } else {
+    nextCastling.bK = false;
+    nextCastling.bQ = false;
+  }
+
+  const nextUsed = {
+    w: [...state.usedDebuts.w],
+    b: [...state.usedDebuts.b],
+  };
+  if (!nextUsed[color].includes('great_wall')) {
+    nextUsed[color].push('great_wall');
+  }
+
+  const tempState: GameState = {
+    ...state,
+    board: nextBoard,
+    castling: nextCastling,
+    enPassant: null,
+    usedDebuts: nextUsed,
+    peterOne: {
+      ...state.peterOne,
+      [color]: null,
+    },
+    history: [
+      ...state.history,
+      {
+        from: { row: rank1, col: 4 },
+        to: { row: rank1, col: 4 },
+        piece: 'r',
+        color,
+        notation: 'Китайская стена',
+        special: 'great_wall',
+        timestamp: stamp,
+      },
+    ],
+  };
+
+  let status: GameStatus = 'playing';
+  let winner: PieceColor | null = null;
+  let winReason: string | null = null;
+  let inCheckColor: PieceColor | null = null;
+
+  const sideToMoveInCheck = isKingInCheck(nextBoard, tempState.turn);
+  const other = oppositeColor(tempState.turn);
+  if (sideToMoveInCheck) {
+    inCheckColor = tempState.turn;
+    if (!hasAnyLegalMove(tempState, tempState.turn)) {
+      status = 'checkmate';
+      winner = other;
+      winReason = 'Мат Китайской стеной';
+    } else {
+      status = 'check';
+    }
+  } else if (isKingInCheck(nextBoard, other)) {
+    inCheckColor = other;
+    status = 'check';
+  }
+
+  return {
+    nextState: {
+      ...tempState,
+      status,
+      winner,
+      winReason,
+      inCheckColor,
+    },
+    wallRows: [rank1, rank2, rank3],
+  };
+}
+
+/**
+ * Evaluates a position heuristically for the Cheater Debut best-move assistant.
+ */
+function evaluateBoardFor(board: (Piece | null)[][], color: PieceColor): number {
+  let score = 0;
+  for (let r = 0; r < 8; r++) {
+    for (let c = 0; c < 8; c++) {
+      const p = board[r][c];
+      if (!p) continue;
+      const val = PIECE_VALUES[p.type];
+      const centerBonus = (3.5 - Math.abs(r - 3.5)) * 0.08 + (3.5 - Math.abs(c - 3.5)) * 0.08;
+      const signed = val + (p.type === 'k' ? 0 : centerBonus);
+      score += p.color === color ? signed : -signed;
+    }
+  }
+  return score;
+}
+
+/**
+ * Depth-2 tactical best-move finder used by the host-only «Дебют читера».
+ */
+export function findBestMove(
+  state: GameState,
+  color: PieceColor
+): { from: Square; to: Square; promotion?: PieceType; notation: string } | null {
+  if (state.status !== 'playing' && state.status !== 'check') return null;
+  if (state.turn !== color) return null;
+
+  const enemy = oppositeColor(color);
+  let bestScore = -Infinity;
+  let best: { from: Square; to: Square; promotion?: PieceType; notation: string } | null = null;
+
+  for (let r = 0; r < 8; r++) {
+    for (let c = 0; c < 8; c++) {
+      const piece = state.board[r][c];
+      if (!piece || piece.color !== color) continue;
+      const from = { row: r, col: c };
+      const legal = getLegalMovesForSquare(state, from);
+      for (const to of legal) {
+        const promo: PieceType | undefined = isPromotionMove(state, from, to) ? 'q' : undefined;
+        const after = applyMove(state, from, to, promo ?? 'q');
+        if (!after) continue;
+
+        let score = 0;
+        if (after.status === 'checkmate' && after.winner === color) {
+          score = 100000;
+        } else {
+          const reply = pickBotMove(after, enemy);
+          if (reply) {
+            const afterReply = applyMove(after, reply.from, reply.to, reply.promotion ?? 'q');
+            score = afterReply
+              ? evaluateBoardFor(afterReply.board, color)
+              : evaluateBoardFor(after.board, color);
+          } else {
+            score = evaluateBoardFor(after.board, color);
+          }
+          if (after.status === 'check') score += 0.25;
+        }
+
+        if (score > bestScore) {
+          bestScore = score;
+          const last = after.history[after.history.length - 1];
+          best = {
+            from,
+            to,
+            promotion: promo,
+            notation: last ? last.notation : `${squareToAlgebraic(from)}→${squareToAlgebraic(to)}`,
+          };
+        }
+      }
+    }
+  }
+
+  return best;
+}
+
 
